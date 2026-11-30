@@ -3296,7 +3296,7 @@
         );
 
         const conversationStore =
-            /\.set\([\w$.]+,([\w$]+)\.conversationId,\1\.conversationOrigin\)/;
+            /\.set\([\w$.]+,[\w$.]+,[\w$]+\.conversationOrigin\)/;
         module(
             "会话存储模块",
             (source) => conversationStore.test(source),
