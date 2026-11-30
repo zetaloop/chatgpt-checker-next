@@ -2482,6 +2482,13 @@
             },
         );
 
+        const reactModule = module(
+            "React 模块",
+            (source) =>
+                source.includes(".useSyncExternalStore=") &&
+                source.includes(".createElement="),
+            (react) => append(react, `${api}.register(arguments[1]);`),
+        );
         module(
             "响应式状态模块",
             (source) =>
@@ -2493,7 +2500,6 @@
                     "状态作用域接口",
                     (source) =>
                         source.includes("getOwnValue") &&
-                        source.includes("useContext") &&
                         source.includes(".watch="),
                 );
                 bindings.useScope = [scopes.id, useScope.exportName];
@@ -2506,18 +2512,6 @@
                         source.includes("useLayoutEffect"),
                 );
                 bindings.useValue = [scopes.id, useValue.exportName];
-                const react = single(
-                    [
-                        ...useScope
-                            .toString()
-                            .matchAll(/\(0,([\w$]+)\.useContext\)/g),
-                    ],
-                    "React 模块",
-                )[1];
-                append(
-                    scopes,
-                    `${api}.register({useMemo:${react}.useMemo,useRef:${react}.useRef,useState:${react}.useState,useLayoutEffect:${react}.useLayoutEffect,useEffect:${react}.useEffect,useCallback:${react}.useCallback,createElement:${react}.createElement,createContext:${react}.createContext,useContext:${react}.useContext,cloneElement:${react}.cloneElement,Fragment:${react}.Fragment,Component:${react}.Component,useSyncExternalStore:${react}.useSyncExternalStore});`,
-                );
                 wrap(scopes, useScope, `${api}.scope`);
             },
         );
@@ -2585,6 +2579,8 @@
                 );
                 wrap(navigation, item, `${api}.sidebarNav`);
             },
+            undefined,
+            reactModule,
         );
 
         module(
@@ -2598,6 +2594,8 @@
                 );
                 wrap(row, render, `${api}.sidebarRow`);
             },
+            undefined,
+            reactModule,
         );
 
         const sidebarButton = /let ([\w$]+)=[\w$]+=>\{let\{type:/;
@@ -2609,6 +2607,8 @@
                 const name = button.source.match(sidebarButton)[1];
                 append(button, `${name}=${api}.sidebarButton(${name});`);
             },
+            undefined,
+            reactModule,
         );
 
         module(
