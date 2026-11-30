@@ -128,7 +128,6 @@
                 throw new Error("原生模块加载接口未找到");
             const { patches, bindings } = createChatgptModulePatches();
             const entries = patches.concat(createChatgptModuleData());
-            installChatgptRuntimeBridge(require, bindings);
             const processed = new WeakMap();
             const bootstrap = new Set(Object.keys(require.m));
             const chunks = new Map();
@@ -138,6 +137,7 @@
             let initialRoutes,
                 router,
                 stopRouter,
+                sidebar,
                 scheduled = false;
             const url = (value) =>
                 new URL(value, pageWindow.location.href).href;
@@ -185,9 +185,9 @@
                         if (file) files.add(url(file));
                 }
                 const pending = ids.filter((id) => !routes.has(id));
-                const loading = [...loads.keys()].filter((file) =>
-                    files.has(file),
-                );
+                const loading = [...loads.keys()]
+                    .filter((file) => files.has(file))
+                    .map((file) => new URL(file).pathname);
                 const errors = [...loadErrors]
                     .filter(([file]) => files.has(file))
                     .map(([file, error]) => `${file} 加载失败：${error}`);
@@ -210,13 +210,22 @@
                     for (const key of Object.keys(modules)) candidates.add(key);
                 }
                 const page = getChatgptPage(router?.state.location.pathname);
+                if (sidebar?.promise) loading.push("侧栏导航");
+                if (sidebar?.error) errors.push(sidebar.error);
+                if (!sidebar) pending.push("侧栏导航");
                 for (const entry of entries) {
-                    if (entry.page !== undefined && entry.page !== page)
+                    const inSidebar = entry.page === "sidebar";
+                    if (
+                        !inSidebar &&
+                        entry.page !== undefined &&
+                        entry.page !== page
+                    )
                         continue;
                     if (entry.error) errors.push(entry.error);
+                    else if (inSidebar && !sidebar?.ready) continue;
                     else if (
                         entry.id === undefined ||
-                        !candidates.has(entry.id)
+                        (!inSidebar && !candidates.has(entry.id))
                     )
                         errors.push(`${entry.label}匹配到 0 个结果`);
                     else if (!entry.ready) pending.push(entry.label);
@@ -244,6 +253,21 @@
                 scheduled = true;
                 queueMicrotask(publish);
             };
+            installChatgptRuntimeBridge(require, bindings, (promise) => {
+                sidebar = { promise };
+                schedule();
+                promise.then(
+                    () => {
+                        sidebar = { ready: true };
+                        schedule();
+                    },
+                    (error) => {
+                        sidebar = { error: `侧栏导航加载失败：${error}` };
+                        schedule();
+                    },
+                );
+                return promise;
+            });
             const apply = (id, factory, source, matched) => {
                 const target = { id, source };
                 try {
@@ -444,7 +468,7 @@
         prototype.call = hook;
     }
 
-    function installChatgptRuntimeBridge(require, bindings) {
+    function installChatgptRuntimeBridge(require, bindings, sidebarLoad) {
         const { location } = pageWindow;
         const conversations = new Map();
         const dotControllers = new Map();
@@ -1037,6 +1061,7 @@
         }
         let AssistantInfo;
         const bridge = {
+            sidebarLoad,
             register(values) {
                 Object.assign(native, values);
                 if (values.Component) {
@@ -2583,6 +2608,21 @@
             reactModule,
         );
 
+        const sidebarImport = /\(await ([^;]*?)\)\.SidebarElectronNavigation/;
+        module(
+            "侧栏加载入口",
+            (source) =>
+                source.includes(").SidebarElectronNavigation") &&
+                sidebarImport.test(source),
+            (loader) => {
+                loader.source = loader.source.replace(
+                    sidebarImport,
+                    (_, promise) =>
+                        `(await ${api}.sidebarLoad(${promise})).SidebarElectronNavigation`,
+                );
+            },
+            "sidebar",
+        );
         module(
             "侧栏行组件模块",
             (source) =>
@@ -2594,7 +2634,7 @@
                 );
                 wrap(row, render, `${api}.sidebarRow`);
             },
-            undefined,
+            "sidebar",
             reactModule,
         );
 
@@ -2670,6 +2710,7 @@
                         '"data-checker-next-href":$1.newTabPath??$1.href,$&',
                     );
                 },
+                "sidebar",
             );
         }
 
@@ -2687,6 +2728,7 @@
                     `"data-checker-next-href":"/",onClick:${start}`,
                 );
             },
+            "sidebar",
         );
 
         const projectRow = /projectId:([\w$]+),actions:[\w$]+/g;
@@ -2707,6 +2749,7 @@
                     `"data-checker-next-href":${api}.projectHref(${row[1]}),${row[0]}`,
                 );
             },
+            "sidebar",
         );
 
         module(
@@ -4244,7 +4287,7 @@
         if (chatgptModuleInjectionStarted) {
             if (loading.length)
                 description.push(
-                    `正在加载：\n${loading.map((file) => `• ${new URL(file).pathname}`).join("\n")}`,
+                    `正在加载：\n${loading.map((file) => `• ${file}`).join("\n")}`,
                 );
             if (pending.length)
                 description.push(
