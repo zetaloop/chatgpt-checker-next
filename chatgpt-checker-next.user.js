@@ -3027,14 +3027,18 @@
                 source.includes("is_visually_hidden_from_conversation") &&
                 source.includes(".search_model_queries"),
             (messages) => {
+                const walk = declared(
+                    messages,
+                    "会话消息遍历",
+                    (source) =>
+                        source.includes(".current_node") &&
+                        source.includes(".mapping"),
+                );
+                const fullBranch = new RegExp(
+                    `return ${RegExp.escape(walk)}\\([\\w$]+\\)`,
+                );
                 for (const [name, predicate] of [
-                    [
-                        "messages",
-                        (source) =>
-                            source.includes(".current_node") &&
-                            source.includes(".mapping") &&
-                            !source.includes(".author.role"),
-                    ],
+                    ["messages", (source) => fullBranch.test(source)],
                     [
                         "messageContent",
                         (source) =>
