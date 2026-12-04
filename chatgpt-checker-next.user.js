@@ -1573,13 +1573,13 @@
                 }
                 return function (props) {
                     const enabled = useNewTab();
-                    const result = fn(props);
-                    if (!enabled || !result || !props.messageId) return result;
-                    const id = appScope.get(
+                    const id = native.useValue(
                         native.serverId,
                         props.conversationId,
                     );
-                    if (!id) return result;
+                    const result = fn(props);
+                    if (!enabled || !result || !props.messageId || !id)
+                        return result;
                     const href = `/branch/${encodeURIComponent(id)}/${encodeURIComponent(props.messageId)}`;
                     return native.cloneElement(result, {
                         children: result.props.children.map((item) =>
@@ -2514,30 +2514,35 @@
                 source.includes(".createElement="),
             (react) => append(react, `${api}.register(arguments[1]);`),
         );
-        module(
-            "响应式状态模块",
+        const readsScope = (source) =>
+            source.includes(".useMemo)") &&
+            source.includes(".chain=") &&
+            source.includes(".value=");
+        const scopeModule = module("状态作用域模块", readsScope, (scopes) => {
+            const useScope = exported(scopes, "状态作用域接口", readsScope);
+            bindings.useScope = [scopes.id, useScope.exportName];
+            wrap(scopes, useScope, `${api}.scope`);
+        });
+        const subscriptionModule = module(
+            "状态订阅模块",
             (source) =>
-                source.includes("getOwnValue") &&
-                source.includes("createSubscriberStore"),
-            (scopes) => {
-                const useScope = exported(
-                    scopes,
-                    "状态作用域接口",
+                source.includes(".createSubscriberStore(") &&
+                source.includes(".useSyncExternalStore)"),
+            (state) => {
+                const selector = declared(
+                    state,
+                    "状态订阅选项",
                     (source) =>
-                        source.includes("getOwnValue") &&
-                        source.includes(".watch="),
+                        source.includes(".cacheKey") &&
+                        source.includes(".enabled"),
                 );
-                bindings.useScope = [scopes.id, useScope.exportName];
-                const useValue = exported(
-                    scopes,
-                    "状态订阅接口",
-                    (source) =>
-                        source.includes("cacheKey") &&
-                        source.includes(".enabled") &&
-                        source.includes("useLayoutEffect"),
+                const options = new RegExp(
+                    `(?<![\\w$.])${RegExp.escape(selector)}\\([\\w$]+,[\\w$]+,[\\w$]+\\)`,
                 );
-                bindings.useValue = [scopes.id, useValue.exportName];
-                wrap(scopes, useScope, `${api}.scope`);
+                const useValue = exported(state, "状态订阅接口", (source) =>
+                    options.test(source),
+                );
+                bindings.useValue = [state.id, useValue.exportName];
             },
         );
 
@@ -2779,10 +2784,16 @@
                     "isTppConversation:",
                 ].every((property) => props.includes(property)),
             );
-        module("模型控件模块", modelPicker, (picker) => {
-            const renderPicker = exported(picker, "模型控件", modelPicker);
-            wrap(picker, renderPicker, `${api}.picker`);
-        });
+        module(
+            "模型控件模块",
+            modelPicker,
+            (picker) => {
+                const renderPicker = exported(picker, "模型控件", modelPicker);
+                wrap(picker, renderPicker, `${api}.picker`);
+            },
+            undefined,
+            scopeModule,
+        );
 
         const mapsTurns = (source) =>
             /\brenderedTurns:([\w$]+)(?![\w$])[\s\S]*?(?<![\w$.])\1\.map\(/.test(
@@ -2798,7 +2809,7 @@
             "chat",
         );
 
-        module(
+        const pageModule = module(
             "会话页面模块",
             (source) => source.includes("ChatGptConversationPage:"),
             (page) => {
@@ -2828,7 +2839,19 @@
                     ],
                     "会话 ID 状态",
                 );
-                append(page, `${api}.register({serverId:${selector}});`);
+                const [namespace, key] = selector.split(".");
+                const [, id] = single(
+                    [
+                        ...page.source.matchAll(
+                            new RegExp(
+                                `(?<![\\w$])${RegExp.escape(namespace)}=[\\w$]+\\("([^"]+)"\\)`,
+                                "g",
+                            ),
+                        ),
+                    ],
+                    "会话 ID 状态导入",
+                );
+                bindings.serverId = [id, key];
                 wrap(page, view, `${api}.chatView`);
             },
             "chat",
@@ -3278,6 +3301,8 @@
                 wrap(dot, renderDot, `${api}.dotPicker`);
             },
             "dot",
+            scopeModule,
+            subscriptionModule,
         );
 
         const conversationOrigin =
@@ -3674,6 +3699,8 @@
             "chat",
             contentModule,
             copyModule,
+            subscriptionModule,
+            pageModule,
         );
 
         const copyButton = (label, role, writeCall, getFields) => {
