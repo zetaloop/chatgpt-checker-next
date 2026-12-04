@@ -3685,28 +3685,34 @@
                     );
                     const start = source.lastIndexOf(surface, write.index);
                     if (start < 0) throw new Error("复制操作未匹配");
-                    let click = source.slice(start, write.index);
-                    for (const [name, value] of getFields(write)) {
-                        const [assignment] = single(
-                            [
-                                ...click.matchAll(
-                                    new RegExp(
-                                        `(?:;(?:let|const|var) |,)${RegExp.escape(name)}=(?!=)`,
-                                        "g",
+                    const body = source.indexOf(";", start) + 1;
+                    if (!body || body > write.index)
+                        throw new Error("复制操作未匹配");
+                    let click = source.slice(body, write.index);
+                    if (role === "user") {
+                        const [, payload] = write;
+                        click = `const ${payload}=checkerCopy.current?.()??(()=>{${click};return ${payload}})()`;
+                    } else {
+                        for (const [name, value] of getFields(write)) {
+                            const [assignment] = single(
+                                [
+                                    ...click.matchAll(
+                                        new RegExp(
+                                            `(?:(?:^|;)(?:let|const|var) |,)${RegExp.escape(name)}=(?!=)`,
+                                            "g",
+                                        ),
                                     ),
-                                ),
-                            ],
-                            label,
-                        );
-                        click = click.replace(
-                            assignment,
-                            () => `${assignment}checkerText!=null?${value}:`,
-                        );
+                                ],
+                                label,
+                            );
+                            click = click.replace(
+                                assignment,
+                                () =>
+                                    `${assignment}checkerText!=null?${value}:`,
+                            );
+                        }
+                        click = `const checkerText=checkerCopy.current?.();${click}`;
                     }
-                    click = click.replace(
-                        ";",
-                        ";const checkerText=checkerCopy.current?.();",
-                    );
                     const [, props] = source.match(
                         /^function [\w$]+\(([\w$]+)\)/,
                     );
@@ -3714,7 +3720,7 @@
                         button,
                         source,
                         source
-                            .slice(0, start)
+                            .slice(0, body)
                             .replace(
                                 "{",
                                 () =>
@@ -3736,7 +3742,6 @@
             "用户消息复制按钮",
             "user",
             /;\(0,[\w$]+\.[\w$]+\)\(([\w$]+),[\w$]+\)\.then\(/,
-            ([, payload]) => [[payload, "checkerText"]],
         );
         copyButton(
             "助手消息复制按钮",
