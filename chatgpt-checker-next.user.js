@@ -244,81 +244,78 @@
                 scheduled = true;
                 queueMicrotask(publish);
             };
-            const apply = (id, factory, source, matched) => {
-                const target = { id, source };
-                try {
-                    for (const entry of matched) {
-                        const missing = entry.after?.find(
-                            (dependency) => !dependency.ready,
-                        );
-                        if (missing)
-                            throw new Error(`${missing.label}尚未挂接`);
-                        if (entry.id !== undefined && entry.id !== id)
-                            throw new Error(`${entry.label}匹配到多个模块`);
-                        entry.apply?.(target);
-                    }
-                    const result =
-                        target.source === source
-                            ? factory
-                            : compileChatgptModule(target.source);
-                    processed.set(factory, result);
-                    for (const entry of matched) {
-                        entry.id = id;
-                        entry.error = undefined;
-                        entry.ready = !entry.read;
-                        if (entry.read)
-                            queueMicrotask(() => {
-                                try {
-                                    entry.read(require(id));
-                                    entry.ready = true;
-                                } catch (error) {
-                                    entry.error = `读取${entry.label}失败：${error}`;
-                                }
-                                schedule();
-                            });
-                    }
-                    for (const entry of matched)
-                        for (const finish of entry.consumers ?? []) finish();
-                    if (matched.length) schedule();
-                    return result;
-                } catch (error) {
-                    for (const entry of matched) {
-                        entry.ready = false;
-                        entry.error = `${entry.label}挂接失败：${error}`;
-                    }
-                    processed.set(factory, factory);
-                    schedule();
-                    return factory;
-                }
-            };
             const patch = (id, factory) => {
                 if (processed.has(factory)) return processed.get(factory);
                 const source = factory.toString();
                 const matched = entries.filter((entry) =>
                     entry.predicate(source),
                 );
-                const waiting = matched
-                    .flatMap((entry) => entry.after ?? [])
-                    .filter((entry) => !entry.ready);
-                if (!waiting.length) return apply(id, factory, source, matched);
-                let result;
-                const finish = () => {
-                    for (const entry of waiting) entry.consumers.delete(resume);
-                    result = apply(id, factory, source, matched);
+                if (!matched.length) {
+                    processed.set(factory, factory);
+                    return factory;
+                }
+                const target = { id, source, factory };
+                const pending = new Set(matched);
+                const waiting = new Set(
+                    matched
+                        .flatMap((entry) => entry.after ?? [])
+                        .filter((entry) => !entry.ready),
+                );
+                const ready = (entry) => {
+                    entry.ready = true;
+                    entry.error = undefined;
+                    for (const resume of entry.consumers ?? []) resume();
+                    schedule();
                 };
-                const resume = () => {
-                    if (waiting.every((entry) => entry.ready)) finish();
+                const advance = (executing = false) => {
+                    for (const entry of pending) {
+                        const missing = entry.after?.find(
+                            (dependency) => !dependency.ready,
+                        );
+                        entry.id ??= id;
+                        if (missing && !executing) continue;
+                        pending.delete(entry);
+                        try {
+                            if (entry.id !== id)
+                                throw new Error(`${entry.label}匹配到多个模块`);
+                            if (missing)
+                                throw new Error(`${missing.label}尚未挂接`);
+                            if (entry.read) {
+                                queueMicrotask(() => {
+                                    try {
+                                        entry.read(require(id));
+                                        ready(entry);
+                                    } catch (error) {
+                                        entry.error = `读取${entry.label}失败：${error}`;
+                                        schedule();
+                                    }
+                                });
+                            } else {
+                                entry.apply(target);
+                                ready(entry);
+                            }
+                        } catch (error) {
+                            entry.ready = false;
+                            entry.error = `${entry.label}挂接失败：${error}`;
+                            schedule();
+                        }
+                    }
+                    if (!pending.size)
+                        for (const entry of waiting)
+                            entry.consumers.delete(advance);
                 };
                 for (const entry of waiting) {
                     entry.consumers ??= new Set();
-                    entry.consumers.add(resume);
+                    entry.consumers.add(advance);
                 }
+                advance();
                 function deferred(...args) {
-                    if (!result) finish();
-                    return Reflect.apply(result, this, args);
+                    if (pending.size) advance(true);
+                    return Reflect.apply(target.factory, this, args);
                 }
-                processed.set(factory, deferred);
-                return deferred;
+                const result = pending.size ? deferred : target.factory;
+                processed.set(factory, result);
+                return result;
             };
             for (const [id, factory] of Object.entries(require.m))
                 require.m[id] = patch(id, factory);
@@ -2366,8 +2363,25 @@
     function createChatgptModulePatches() {
         const patches = [];
         const bindings = {};
-        const module = (label, predicate, apply, page, ...after) => {
-            const entry = { label, predicate, apply, page, after };
+        const module = (label, predicate, transform, page, ...after) => {
+            const entry = {
+                label,
+                predicate,
+                page,
+                after,
+                apply(target) {
+                    const next = {
+                        id: target.id,
+                        source: target.source,
+                        bindings: {},
+                    };
+                    transform(next);
+                    if (next.source !== target.source)
+                        target.factory = compileChatgptModule(next.source);
+                    target.source = next.source;
+                    Object.assign(bindings, next.bindings);
+                },
+            };
             patches.push(entry);
             return entry;
         };
@@ -2517,7 +2531,7 @@
             source.includes(".value=");
         const scopeModule = module("状态作用域模块", readsScope, (scopes) => {
             const useScope = exported(scopes, "状态作用域接口", readsScope);
-            bindings.useScope = [scopes.id, useScope.exportName];
+            scopes.bindings.useScope = [scopes.id, useScope.exportName];
             wrap(scopes, useScope, `${api}.scope`);
         });
         const subscriptionModule = module(
@@ -2539,7 +2553,7 @@
                 const useValue = exported(state, "状态订阅接口", (source) =>
                     options.test(source),
                 );
-                bindings.useValue = [state.id, useValue.exportName];
+                state.bindings.useValue = [state.id, useValue.exportName];
             },
         );
 
@@ -2554,7 +2568,7 @@
                     "按钮组件",
                     (source) => !source.includes(".to"),
                 );
-                bindings.button = [button.id, render.exportName];
+                button.bindings.button = [button.id, render.exportName];
             },
         );
 
@@ -2566,7 +2580,7 @@
                 const render = exported(icon, "图标组件", (source) =>
                     source.includes('"assets"in'),
                 );
-                bindings.icon = [icon.id, render.exportName];
+                icon.bindings.icon = [icon.id, render.exportName];
             },
         );
 
@@ -2590,7 +2604,7 @@
                         ],
                         "图标资源",
                     );
-                    bindings[name] = [icon.id, exportName];
+                    icon.bindings[name] = [icon.id, exportName];
                 },
             );
         }
@@ -2655,7 +2669,11 @@
                 ],
                 "侧栏路由表",
             );
-            bindings.sidebarRoutes = imported(routes, table, "侧栏路由表导入");
+            routes.bindings.sidebarRoutes = imported(
+                routes,
+                table,
+                "侧栏路由表导入",
+            );
         });
 
         for (const [name, label, predicate, resolve] of [
@@ -2677,7 +2695,7 @@
         ]) {
             module(label, predicate, (routes) => {
                 const href = exported(routes, label, resolve);
-                bindings[name] = [routes.id, href.exportName];
+                routes.bindings[name] = [routes.id, href.exportName];
             });
         }
 
@@ -2817,7 +2835,7 @@
                     ],
                     "会话 ID 状态",
                 );
-                bindings.serverId = imported(
+                page.bindings.serverId = imported(
                     page,
                     selector,
                     "会话 ID 状态导入",
@@ -2928,7 +2946,7 @@
                     Object.entries(getChatgptModuleExports(shell.source)),
                     "页面布局接口",
                 );
-                bindings.shell = [shell.id, exportName];
+                shell.bindings.shell = [shell.id, exportName];
             },
         );
 
@@ -2946,7 +2964,7 @@
                         source.includes("context_truncation_continuation:") &&
                         source.includes("getRenderTelemetry:"),
                 );
-                bindings.turns = [content.id, render.exportName];
+                content.bindings.turns = [content.id, render.exportName];
                 const source = render.toString();
                 const imports = Object.fromEntries(
                     [
@@ -2978,7 +2996,10 @@
                         ],
                         name,
                     );
-                    bindings[name] = [imports[reference[1]], reference[2]];
+                    content.bindings[name] = [
+                        imports[reference[1]],
+                        reference[2],
+                    ];
                 }
                 const status = single(
                     [
@@ -2988,11 +3009,11 @@
                     ],
                     "响应状态接口",
                 );
-                bindings.status = [imports[status[1]], status[2]];
+                content.bindings.status = [imports[status[1]], status[2]];
                 const actions = exported(content, "轮次操作栏条件", (source) =>
                     source.includes(".suppressTurnActions"),
                 );
-                bindings.turnActions = [content.id, actions.exportName];
+                content.bindings.turnActions = [content.id, actions.exportName];
                 const [state] = single(
                     [
                         ...actions
@@ -3044,7 +3065,7 @@
                     ],
                 ]) {
                     const fn = exported(messages, name, predicate);
-                    bindings[name] = [messages.id, fn.exportName];
+                    messages.bindings[name] = [messages.id, fn.exportName];
                 }
             },
         );
@@ -3063,7 +3084,7 @@
                         source.includes("hasUserAttachmentPreview:") &&
                         source.includes("sourceMarkdown:"),
                 );
-                bindings.renderMessage = [
+                messages.bindings.renderMessage = [
                     messages.id,
                     renderMessage.exportName,
                 ];
@@ -3079,7 +3100,10 @@
                     "富文本 Markdown",
                     (source) => source.includes(".fallbackMarkdown"),
                 );
-                bindings.fallbackMarkdown = [markdown.id, fallback.exportName];
+                markdown.bindings.fallbackMarkdown = [
+                    markdown.id,
+                    fallback.exportName,
+                ];
             },
         );
 
@@ -3115,7 +3139,7 @@
                     ],
                 ]) {
                     const fn = exported(references, name, predicate);
-                    bindings[name] = [references.id, fn.exportName];
+                    references.bindings[name] = [references.id, fn.exportName];
                 }
             },
         );
@@ -3129,7 +3153,7 @@
                 const content = exported(code, "代码块复制正文", (source) =>
                     source.includes("has_redundant_fences:"),
                 );
-                bindings.codeContent = [code.id, content.exportName];
+                code.bindings.codeContent = [code.id, content.exportName];
             },
             "chat",
         );
@@ -3139,7 +3163,7 @@
             source.includes("resourceLink:!0") && serializeLink.test(source);
         module("Markdown 序列化模块", markdownLink, (markdown) => {
             const link = exported(markdown, "Markdown 链接", markdownLink);
-            bindings.markdownLink = [markdown.id, link.exportName];
+            markdown.bindings.markdownLink = [markdown.id, link.exportName];
             const [, serialize] = single(
                 [...link.toString().matchAll(new RegExp(serializeLink, "g"))],
                 "Markdown 序列化接口",
@@ -3156,7 +3180,7 @@
                 ],
                 "Markdown 序列化模块",
             );
-            bindings.markdown = [id, exportName];
+            markdown.bindings.markdown = [id, exportName];
         });
 
         for (const [name, brand] of [
@@ -3184,7 +3208,7 @@
                         ).filter(([, value]) => value === symbol),
                         brand,
                     );
-                    bindings[name] = [scope.id, exportName];
+                    scope.bindings[name] = [scope.id, exportName];
                 },
             );
         }
@@ -3218,7 +3242,7 @@
                         exports.filter(([, value]) => value === symbol),
                         `${name} 原生导出`,
                     );
-                    bindings[name] = [state.id, exportName];
+                    state.bindings[name] = [state.id, exportName];
                 }
             },
         );
@@ -3237,7 +3261,7 @@
                         source.includes(".forHost(") &&
                         source.includes(".rpc.dup()"),
                 );
-                bindings.threadClient = [client.id, access.exportName];
+                client.bindings.threadClient = [client.id, access.exportName];
             },
         );
 
@@ -3255,7 +3279,10 @@
                         source.includes(".hostId") &&
                         source.includes(".enabled"),
                 );
-                bindings.useThreadModels = [models.id, useModels.exportName];
+                models.bindings.useThreadModels = [
+                    models.id,
+                    useModels.exportName,
+                ];
             },
         );
 
@@ -3286,7 +3313,10 @@
                     "会话模式接口",
                     (source) => conversationOrigin.test(source),
                 );
-                bindings.setOrigin = [conversation.id, setOrigin.exportName];
+                conversation.bindings.setOrigin = [
+                    conversation.id,
+                    setOrigin.exportName,
+                ];
             },
         );
 
@@ -3372,7 +3402,7 @@
                             `{if(${api}.homeOrigin()==="chat")${parameter}={...${parameter},workOnlyModeEnabled:false};`,
                         ),
                 );
-                bindings.setHome = [home.id, setHome.exportName];
+                home.bindings.setHome = [home.id, setHome.exportName];
             },
         );
 
@@ -3406,8 +3436,14 @@
                         source.includes("versionOptions?.find") &&
                         source.includes(".slugs.includes("),
                 );
-                bindings.resolveModel = [models.id, resolveModel.exportName];
-                bindings.modelVersion = [models.id, modelVersion.exportName];
+                models.bindings.resolveModel = [
+                    models.id,
+                    resolveModel.exportName,
+                ];
+                models.bindings.modelVersion = [
+                    models.id,
+                    modelVersion.exportName,
+                ];
             },
         );
 
@@ -3509,7 +3545,10 @@
                     ),
                     "原生引用解析接口",
                 );
-                bindings.messageText = [messages.id, copyText.exportName];
+                messages.bindings.messageText = [
+                    messages.id,
+                    copyText.exportName,
+                ];
                 append(
                     messages,
                     `${api}.register({parseMarkdown:content=>(0,${parse})(content,${options}),resolveReference:${resolve}});`,
@@ -3794,7 +3833,7 @@
                         source.includes("weekdayFormat:"),
                 );
                 wrap(time, render, `${api}.time`);
-                bindings.messageTime = [time.id, render.exportName];
+                time.bindings.messageTime = [time.id, render.exportName];
             },
             "chat",
         );
