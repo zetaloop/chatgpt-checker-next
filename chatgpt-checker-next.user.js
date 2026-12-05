@@ -1864,9 +1864,26 @@
                 };
             },
             approval(fn) {
+                const subscribe = (listener) => {
+                    pageWindow.addEventListener(
+                        CHATGPT_APPROVAL_EVENT,
+                        listener,
+                    );
+                    return () =>
+                        pageWindow.removeEventListener(
+                            CHATGPT_APPROVAL_EVENT,
+                            listener,
+                        );
+                };
+                const getEnabled = () => chatgptApprovalEnabled;
                 return function (props) {
+                    const enabled = native.useSyncExternalStore(
+                        subscribe,
+                        getEnabled,
+                        getEnabled,
+                    );
                     const item = native.useMemo(() => {
-                        if (!chatgptApprovalEnabled) return props.item;
+                        if (!enabled) return props.item;
                         const request = props.item.request;
                         const body = request?.body;
                         const actions = body?.actions ?? [];
@@ -1876,7 +1893,7 @@
                                 (action.allow_once ?? action.allow),
                         );
                         const allow = action?.allow_once ?? action?.allow;
-                        if (!allow) return props.item;
+                        if (allow?.target_message_id == null) return props.item;
                         const elicitation = body.codex_mcp_elicitation;
                         return {
                             ...props.item,
@@ -1903,46 +1920,21 @@
                                 },
                             },
                         };
-                    }, [props.item, chatgptApprovalEnabled]);
+                    }, [props.item, enabled]);
                     const card = fn(
                         item === props.item ? props : { ...props, item },
                     );
-                    const scope = appScope;
-                    const id = props.conversationId;
-                    const subscribe = native.useCallback(
-                        (listener) => {
-                            const stop = scope.watch((scope) => {
-                                scope.get(native.status, id);
-                                listener();
-                            });
-                            pageWindow.addEventListener(
-                                CHATGPT_APPROVAL_EVENT,
-                                listener,
-                            );
-                            return () => {
-                                stop();
-                                pageWindow.removeEventListener(
-                                    CHATGPT_APPROVAL_EVENT,
-                                    listener,
-                                );
-                            };
-                        },
-                        [scope, id],
-                    );
-                    const snapshot = () =>
-                        chatgptApprovalEnabled
-                            ? scope.get(native.status, id)
-                            : null;
-                    const status = native.useSyncExternalStore(
-                        subscribe,
-                        snapshot,
-                        snapshot,
+                    const target =
+                        item === props.item ? null : item.allowTargetMessageId;
+                    const status = native.useValue(
+                        target == null ? null : native.status,
+                        props.conversationId,
                     );
                     const attempted = native.useRef(null);
-                    const { actions } = card.props;
-                    const target = item.allowTargetMessageId;
+                    const actions = target == null ? null : card.props.actions;
                     const automatic =
-                        status !== null &&
+                        target != null &&
+                        status != null &&
                         status !== "error" &&
                         !actions.approveDisabled;
                     const hidden =
@@ -3466,6 +3458,8 @@
                 append(approval, `${render}=${api}.approval(${render});`);
             },
             "chat",
+            subscriptionModule,
+            contentModule,
         );
 
         const copyModule = module(
