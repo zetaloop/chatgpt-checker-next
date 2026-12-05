@@ -2781,9 +2781,8 @@
         );
 
         const mapsTurns = (source) =>
-            /\brenderedTurns:([\w$]+)(?![\w$])[\s\S]*?(?<![\w$.])\1\.map\(/.test(
-                source,
-            );
+            source.includes("renderedTurns:") &&
+            source.includes("isMostRecentTurn:");
         module(
             "会话轮次模块",
             mapsTurns,
