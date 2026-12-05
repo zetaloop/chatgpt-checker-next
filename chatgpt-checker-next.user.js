@@ -105,6 +105,7 @@
     let chatgptPlanTypes;
     let chatgptModuleInjectionStarted = false;
     let chatgptModuleState;
+    let refreshChatgptModuleState = updateChatgptInjectionStatus;
     let chatgptInjectionFailure;
     const chatgptReportedFailures = new Set();
 
@@ -191,7 +192,7 @@
                 const errors = [...loadErrors]
                     .filter(([file]) => files.has(file))
                     .map(([file, error]) => `${file} 加载失败：${error}`);
-                if (pending.length)
+                if (pending.length || loading.length)
                     return { delivered: false, pending, loading, errors };
                 const candidates = new Set(bootstrap);
                 // 入口清单首项是运行时，其余资源通过 C 登记模块。
@@ -210,16 +211,20 @@
                     for (const key of Object.keys(modules)) candidates.add(key);
                 }
                 const page = getChatgptPage(router?.state.location.pathname);
+                const items = getChatgptModuleItems(page);
                 for (const entry of entries) {
                     if (entry.page !== undefined && entry.page !== page)
                         continue;
-                    if (entry.error) errors.push(entry.error);
+                    const feature = entry.use?.(items, page);
+                    if (entry.use && !feature) continue;
+                    const prefix = feature ? `${feature}：` : "";
+                    if (entry.error) errors.push(prefix + entry.error);
                     else if (
                         entry.id === undefined ||
                         !candidates.has(entry.id)
                     )
-                        errors.push(`${entry.label}匹配到 0 个结果`);
-                    else if (!entry.ready) pending.push(entry.label);
+                        errors.push(`${prefix}${entry.label}匹配到 0 个结果`);
+                    else if (!entry.ready) pending.push(prefix + entry.label);
                 }
                 return { delivered: true, pending, loading, errors };
             };
@@ -244,6 +249,7 @@
                 scheduled = true;
                 queueMicrotask(publish);
             };
+            refreshChatgptModuleState = schedule;
             const patch = (id, factory) => {
                 if (processed.has(factory)) return processed.get(factory);
                 const source = factory.toString();
@@ -2387,6 +2393,20 @@
             patches.push(entry);
             return entry;
         };
+        const usedBy =
+            (use) =>
+            (...args) =>
+                Object.assign(module(...args), { use });
+        const navigation = usedBy((items) => items.links);
+        const copyControls = usedBy((items) => items.copy);
+        const copyOptions = usedBy((items) => items.raw || items.details);
+        const formattedCopy = (items, page) =>
+            page === "chat" && !items.raw && (items.copy || items.details);
+        const markdownCopy = usedBy(formattedCopy);
+        const earlyActions = usedBy((items) => items.early);
+        const messageInfo = usedBy((items) => items.info);
+        const pasteModule = usedBy((items) => items.paste);
+        const planModule = usedBy((items) => items.plan);
         const single = (items, label) => {
             if (items.length !== 1)
                 throw new Error(`${label}匹配到 ${items.length} 个结果`);
@@ -2553,7 +2573,11 @@
             scopes.bindings.useScope = [scopes.id, useScope.exportName];
             wrap(scopes, useScope, `${api}.scope`);
         });
-        const subscriptionModule = module(
+        const subscriptionModule = usedBy((items, page) =>
+            page === "dot"
+                ? items.model
+                : page === "chat" && (items.approval || items.links),
+        )(
             "状态订阅模块",
             (source) =>
                 source.includes(".createSubscriberStore(") &&
@@ -2576,7 +2600,7 @@
             },
         );
 
-        module(
+        copyControls(
             "按钮组件模块",
             (source) =>
                 source.includes("uniformAtMobile:") &&
@@ -2591,7 +2615,7 @@
             },
         );
 
-        module(
+        copyControls(
             "图标组件模块",
             (source) =>
                 source.includes("icon16:") && source.includes(".CompactSource"),
@@ -2611,7 +2635,7 @@
             ["copyError16", "circle-exclamation-mark-light-16"],
             ["copyError20", "circle-exclamationmark-light-20"],
         ]) {
-            module(
+            copyControls(
                 asset,
                 (source) => source.includes(`={kind:"sprite",name:"${asset}"`),
                 (icon) => {
@@ -2632,7 +2656,7 @@
             source.includes("excludeFromNavigation:") &&
             source.includes('"data-sidebar-destination":') &&
             source.includes("animatedIcon:");
-        module(
+        navigation(
             "侧栏导航组件模块",
             navItem,
             (navigation) => {
@@ -2643,7 +2667,7 @@
             reactModule,
         );
 
-        module(
+        navigation(
             "侧栏行组件模块",
             (source) =>
                 source.includes("hasNavigationLink:") &&
@@ -2659,7 +2683,7 @@
         );
 
         const sidebarButton = /let ([\w$]+)=[\w$]+=>\{let\{type:/;
-        module(
+        navigation(
             "侧栏按钮链接模块",
             (source) =>
                 sidebarButton.test(source) && source.includes('"data-uniform"'),
@@ -2674,7 +2698,7 @@
         const sidebarFeatures = (source) =>
             source.includes("availableDestinations:") &&
             /onRestore:(?:[\w$]+|\([\w$,]*\))=>/.test(source);
-        module("侧栏路由模块", sidebarFeatures, (routes) => {
+        navigation("侧栏路由模块", sidebarFeatures, (routes) => {
             const table = single(
                 [
                     ...new Set(
@@ -2712,7 +2736,7 @@
                 (source) => source.includes("}/project`"),
             ],
         ]) {
-            module(label, predicate, (routes) => {
+            navigation(label, predicate, (routes) => {
                 const href = exported(routes, label, resolve);
                 routes.bindings[name] = [routes.id, href.exportName];
             });
@@ -2730,7 +2754,7 @@
                 /"data-sidebar-destination":([\w$]+)\.id\b/g,
             ],
         ]) {
-            module(
+            navigation(
                 label,
                 (source) =>
                     source.includes(marker) &&
@@ -2744,7 +2768,7 @@
             );
         }
 
-        module(
+        navigation(
             "新建聊天导航按钮模块",
             (source) => /\{[^{}]*\bnewChatMessage:[^{}]*\}=[\w$]+/.test(source),
             (button) => {
@@ -2761,7 +2785,7 @@
         );
 
         const projectRow = /projectId:([\w$]+),actions:[\w$]+/g;
-        module(
+        navigation(
             "项目侧栏链接模块",
             (source) =>
                 source.includes("onOpenProject:") &&
@@ -2780,7 +2804,7 @@
             },
         );
 
-        module("侧栏功能入口模块", sidebarFeatures, (features) => {
+        navigation("侧栏功能入口模块", sidebarFeatures, (features) => {
             features.source = features.source.replaceAll(
                 /onSelect:(?:\([\w$,]*\)|[\w$]+)=>\{(?:(?:[\w$]+|\(0,[\w$]+\.[\w$]+\))\([^()]*\),)?[\w$]+\(("\/[^"\\]*"|[\w$]+\.[\w$]+|`(?:[^`\\$]|\$\{[\w$]+\.[\w$]+\})+`)(?=[,)])/g,
                 "href:$1,$&",
@@ -2865,7 +2889,7 @@
         );
 
         const dotController = /\{[^{}]*\bsubscribeToUpdates:[^{}]*\}=[\w$]+/;
-        module(
+        copyControls(
             "Dots 消息状态模块",
             (source) => dotController.test(source),
             (messages) => {
@@ -2877,7 +2901,7 @@
             "dot",
         );
 
-        module(
+        copyControls(
             "Dots 消息组件模块",
             (source) =>
                 source.includes("message-inline-actions--orbit") &&
@@ -2901,7 +2925,7 @@
             "dot",
         );
 
-        module(
+        copyControls(
             "Dot 顶栏模块",
             (source) => source.includes('actionId:"orbit-messaging-actions"'),
             (header) => {
@@ -2938,7 +2962,7 @@
             "dot",
         );
 
-        module(
+        usedBy((items) => items.collapse)(
             "分析内容模块",
             (source) => source.includes('"chatgpt.pythonExecution.status"'),
             (analysis) => {
@@ -2955,7 +2979,7 @@
             "chat",
         );
 
-        module(
+        copyControls(
             "页面布局模块",
             (source) =>
                 source.includes("HeaderAction:") &&
@@ -2969,7 +2993,14 @@
             },
         );
 
-        const contentModule = module(
+        const contentModule = usedBy(
+            (items) =>
+                items.copy ||
+                items.raw ||
+                items.details ||
+                items.info ||
+                items.approval,
+        )(
             "会话内容模块",
             (source) =>
                 source.includes("context_truncation_continuation:") &&
@@ -3030,11 +3061,12 @@
                 );
                 content.bindings.status = [imports[status[1]], status[2]];
             },
+            "chat",
         );
         const checksTurn = (source) =>
             source.includes(".suppressTurnActions") &&
             /"in_progress"!==[\w$]+\.status/.test(source);
-        const turnCondition = module(
+        const turnCondition = earlyActions(
             "轮次操作栏条件模块",
             checksTurn,
             (content) => {
@@ -3064,7 +3096,7 @@
             "chat",
         );
 
-        module(
+        copyOptions(
             "消息数据模块",
             (source) =>
                 source.includes("is_visually_hidden_from_conversation") &&
@@ -3099,7 +3131,7 @@
             },
         );
 
-        module(
+        usedBy((items) => !items.raw && items.details)(
             "消息文本模块",
             (source) =>
                 source.includes("hasUserAttachmentPreview:") &&
@@ -3120,7 +3152,7 @@
             },
         );
 
-        module(
+        markdownCopy(
             "富文本正文模块",
             (source) => source.includes("fallbackMarkdownVersion:"),
             (markdown) => {
@@ -3136,7 +3168,7 @@
             },
         );
 
-        module(
+        markdownCopy(
             "内容引用模块",
             (source) =>
                 source.includes('"chatgpt-content-reference"') &&
@@ -3173,7 +3205,7 @@
             },
         );
 
-        module(
+        markdownCopy(
             "代码块正文模块",
             (source) =>
                 source.includes("has_redundant_fences:") &&
@@ -3190,7 +3222,7 @@
         const serializeLink = /\(0,([\w$]+\.[\w$]+)\)\(\{type:"link"/;
         const markdownLink = (source) =>
             source.includes("resourceLink:!0") && serializeLink.test(source);
-        module("Markdown 序列化模块", markdownLink, (markdown) => {
+        markdownCopy("Markdown 序列化模块", markdownLink, (markdown) => {
             const link = exported(markdown, "Markdown 链接", markdownLink);
             markdown.bindings.markdownLink = [markdown.id, link.exportName];
             const [, serialize] = single(
@@ -3274,6 +3306,7 @@
                     state.bindings[name] = [state.id, exportName];
                 }
             },
+            "dot",
         );
 
         module(
@@ -3292,6 +3325,7 @@
                 );
                 client.bindings.threadClient = [client.id, access.exportName];
             },
+            "dot",
         );
 
         module(
@@ -3313,6 +3347,7 @@
                     useModels.exportName,
                 ];
             },
+            "dot",
         );
 
         module(
@@ -3506,7 +3541,7 @@
             },
         );
 
-        module(
+        usedBy((items) => items.approval)(
             "授权组件模块",
             (source) =>
                 source.includes(".codex_mcp_elicitation?.kind") &&
@@ -3527,7 +3562,9 @@
             contentModule,
         );
 
-        const copyModule = module(
+        const copyModule = usedBy(
+            (items, page) => items.early || formattedCopy(items, page),
+        )(
             "消息复制模块",
             (source) =>
                 source.includes(
@@ -3590,7 +3627,7 @@
             source.includes("getCopyText:") &&
             source.includes("beforeOverflowActions:") &&
             source.includes("trailingActions:");
-        const actionRowModule = module(
+        const actionRowModule = earlyActions(
             "原生操作栏组件模块",
             actionRowProps,
             (row) => {
@@ -3617,14 +3654,16 @@
                     source.includes("assistantItem:") &&
                     source.includes("copyText:"),
             );
-        module(
-            "消息复制入口模块",
-            messageModule,
-            (messages) => {
-                for (const [name, field] of [
-                    [userMessage(messages), "copyContentRef:"],
-                    [messageActions(messages), "copyText:"],
-                ]) {
+        const rawCopy = usedBy((items) => items.raw);
+        for (const [register, label, find, field] of [
+            [rawCopy, "用户消息复制入口", userMessage, "copyContentRef:"],
+            [copyOptions, "助手消息复制入口", messageActions, "copyText:"],
+        ]) {
+            register(
+                label,
+                messageModule,
+                (messages) => {
+                    const name = find(messages);
                     const source = declarations(messages)[name].toString();
                     const [, props] = source.match(
                         /^function [\w$]+\(([\w$]+)\)/,
@@ -3641,11 +3680,11 @@
                         `getMessageCopy:checkerCopy,${field}`,
                     );
                     replace(messages, source, component.source);
-                }
-            },
-            "chat",
-        );
-        module(
+                },
+                "chat",
+            );
+        }
+        messageInfo(
             "消息信息模块",
             messageModule,
             (messages) => {
@@ -3660,7 +3699,7 @@
             reactModule,
             contentModule,
         );
-        module(
+        earlyActions(
             "消息操作模块",
             messageModule,
             (messages) => {
@@ -3757,7 +3796,7 @@
             copyModule,
             actionRowModule,
         );
-        module(
+        navigation(
             "分支菜单模块",
             (source) =>
                 source.includes(
@@ -3791,7 +3830,8 @@
             const surface = `surface:"${role}_message"`;
             const matches = (source) =>
                 source.includes(surface) && writeCall.test(source);
-            module(
+            const register = role === "user" ? rawCopy : copyOptions;
+            register(
                 label,
                 matches,
                 (button) => {
@@ -3868,7 +3908,7 @@
                     ],
                 ),
         );
-        module(
+        messageInfo(
             "消息时间格式模块",
             (source) =>
                 source.includes("weekdayFormat:") &&
@@ -3888,7 +3928,7 @@
             "chat",
         );
 
-        module(
+        messageInfo(
             "消息时间模块",
             (source) =>
                 source.includes("nowMs:") && source.includes("weekdayFormat:"),
@@ -3906,7 +3946,7 @@
             "chat",
         );
 
-        module(
+        planModule(
             "账号会员模块",
             (source) =>
                 source.includes("readAccounts") &&
@@ -3927,7 +3967,7 @@
             },
         );
 
-        module(
+        usedBy((items) => chatgptPasteMode === "auto" && items.paste)(
             "输入长度模块",
             (source) =>
                 source.includes("isPromptTooLong:") &&
@@ -3951,10 +3991,9 @@
                     `${api}.register({isPromptTooLong:${check}});`,
                 );
             },
-            "chat",
         );
 
-        module(
+        pasteModule(
             "文本粘贴模块",
             (source) =>
                 source.includes("handlePaste(") &&
@@ -3991,10 +4030,9 @@
                     `${size}>=${api}.clipboardThreshold(${view},${threshold})`,
                 );
             },
-            "chat",
         );
 
-        module(
+        pasteModule(
             "粘贴附件模块",
             (source) =>
                 source.includes("chatgptConversations.bigPaste.fileName") &&
@@ -4093,10 +4131,9 @@
                 );
                 replace(composer, source, paste.source);
             },
-            "chat",
         );
 
-        module(
+        planModule(
             "完整账号模块",
             (source) =>
                 source.includes(
@@ -4119,7 +4156,7 @@
             },
         );
 
-        module(
+        planModule(
             "账号会话模块",
             (source) =>
                 source.includes("getBrowserChatGptDocumentAuth:") &&
@@ -4149,6 +4186,7 @@
         return [
             {
                 label: "会员类型",
+                use: (items) => items.plan,
                 predicate: (source) =>
                     source.includes('.FREE="free"') &&
                     source.includes('.PRO="pro"') &&
@@ -4169,26 +4207,33 @@
     }
 
     function getChatgptPage(pathname = pageWindow.location.pathname) {
+        if (pathname === "/") return "home";
         if (pathname.startsWith("/dots/")) return "dot";
         if (/^\/(?:c|share|g\/[^/]+\/(?:shared\/)?c)\//.test(pathname))
             return "chat";
     }
 
     function getChatgptModuleItems(page) {
-        const items = ["运行时模型切换"];
-        if (chatgptNewTabEnabled) items.push("中键打开链接");
-        if (page && chatgptCopyButtonEnabled) items.push("复制全文");
-        if (page !== "dot" && chatgptPasteMode !== "native")
-            items.push(`粘贴输入：${CHATGPT_PASTE_MODES[chatgptPasteMode]}`);
-        if (page === "chat") {
-            if (chatgptMessageInfoEnabled) items.push("显示时间和模型");
-            if (chatgptEarlyActionsEnabled) items.push("提前显示操作栏");
-            if (chatgptApprovalEnabled) items.push("自动批准工具");
-            if (chatgptAutoCollapseEnabled) items.push("收起分析");
-        }
-        if (chatgptFakePlanEnabled)
-            items.push(`假装会员：${chatgptFakePlanValue}`);
-        return items;
+        const chat = page === "chat";
+        return {
+            model: "运行时模型切换",
+            links: chatgptNewTabEnabled && "中键打开链接",
+            copy:
+                (chat || page === "dot") &&
+                chatgptCopyButtonEnabled &&
+                "复制全文",
+            raw: chat && chatgptCopyRawEnabled && "复制原始格式",
+            details: chat && chatgptCopyDetailsEnabled && "复制思考内容",
+            paste:
+                (chat || page === "home") &&
+                chatgptPasteMode !== "native" &&
+                `粘贴输入：${CHATGPT_PASTE_MODES[chatgptPasteMode]}`,
+            info: chat && chatgptMessageInfoEnabled && "显示时间和模型",
+            early: chat && chatgptEarlyActionsEnabled && "提前显示操作栏",
+            approval: chat && chatgptApprovalEnabled && "自动批准工具",
+            collapse: chat && chatgptAutoCollapseEnabled && "收起分析",
+            plan: chatgptFakePlanEnabled && `假装会员：${chatgptFakePlanValue}`,
+        };
     }
 
     function updateToggleStyle(slider, sliderDot, enabled) {
@@ -4202,10 +4247,10 @@
     }
 
     async function updateChatgptFakePlan() {
+        refreshChatgptModuleState();
         if (!chatgptModuleInjectionStarted) return;
         try {
             await pageWindow.__checkerNextRuntimeModelBridge?.refreshAccounts();
-            updateChatgptInjectionStatus();
         } catch (error) {
             reportChatgptOperationFailure("更新会员设置", error);
         }
@@ -4374,7 +4419,8 @@
         if (!status) return;
 
         const page = getChatgptPage();
-        const items = getChatgptModuleItems(page)
+        const items = Object.values(getChatgptModuleItems(page))
+            .filter(Boolean)
             .map((item) => `• ${item}`)
             .join("\n");
         const state = chatgptModuleState;
@@ -5708,6 +5754,7 @@
                 setEnabled(toggle.checked);
                 localStorage.setItem(storageKey, String(toggle.checked));
                 updateToggleStyle(slider, sliderDot, toggle.checked);
+                refreshChatgptModuleState();
             });
         }
 
@@ -5852,7 +5899,7 @@
                     return;
                 chatgptPasteMode = pasteSelect.value;
                 localStorage.setItem(CHATGPT_PASTE_MODE_KEY, chatgptPasteMode);
-                updateChatgptInjectionStatus();
+                refreshChatgptModuleState();
             });
             const difficultyElement = document.getElementById("difficulty");
             difficultyElement.addEventListener("click", () => {
@@ -5866,7 +5913,6 @@
                 CHATGPT_MODULE_INJECTION_ENABLED_KEY,
                 (value) => {
                     chatgptModuleInjectionEnabled = value;
-                    updateChatgptInjectionStatus();
                 },
             );
             bindToggle(
@@ -5878,7 +5924,6 @@
                     pageWindow.dispatchEvent(
                         new pageWindow.Event(CHATGPT_COPY_EVENT),
                     );
-                    updateChatgptInjectionStatus();
                 },
             );
             bindToggle(
@@ -5906,7 +5951,6 @@
                     pageWindow.dispatchEvent(
                         new pageWindow.Event(CHATGPT_MESSAGE_INFO_EVENT),
                     );
-                    updateChatgptInjectionStatus();
                 },
             );
             bindToggle(
@@ -5918,7 +5962,6 @@
                     pageWindow.dispatchEvent(
                         new pageWindow.Event(CHATGPT_EARLY_ACTIONS_EVENT),
                     );
-                    updateChatgptInjectionStatus();
                 },
             );
             bindToggle(
@@ -5930,7 +5973,6 @@
                     pageWindow.dispatchEvent(
                         new pageWindow.Event(CHATGPT_APPROVAL_EVENT),
                     );
-                    updateChatgptInjectionStatus();
                 },
             );
             bindToggle(
@@ -5939,7 +5981,6 @@
                 CHATGPT_AUTO_COLLAPSE_KEY,
                 (value) => {
                     chatgptAutoCollapseEnabled = value;
-                    updateChatgptInjectionStatus();
                 },
             );
             bindToggle(
@@ -5951,7 +5992,6 @@
                     pageWindow.dispatchEvent(
                         new pageWindow.Event(CHATGPT_NEW_TAB_EVENT),
                     );
-                    updateChatgptInjectionStatus();
                 },
             );
             bindToggle(
