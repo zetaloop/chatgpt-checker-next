@@ -885,10 +885,12 @@
             if (!destination) return;
             const prefix = "builtin:orbit:";
             if (destination.startsWith(prefix))
-                return native.dotHref(destination.slice(prefix.length));
-            return Object.values(native.sidebarRoutes).find(
-                (route) => route.destinationId === destination,
-            )?.path;
+                return native.dotHref?.(destination.slice(prefix.length));
+            const routes = native.sidebarRoutes;
+            if (routes)
+                return Object.values(routes).find(
+                    (route) => route.destinationId === destination,
+                )?.path;
         };
         const sidebarClick = (onClick) => (event) => {
             if (
@@ -1067,10 +1069,16 @@
             sidebarNav(fn) {
                 return function (props) {
                     const enabled = useNewTab();
-                    const to = enabled ? sidebarHref(props) : undefined;
+                    const to =
+                        enabled &&
+                        props.to == null &&
+                        !props.disabled &&
+                        props.interactive !== false &&
+                        String(props["aria-disabled"]) !== "true" &&
+                        sidebarHref(props);
                     return native.createElement(
                         fn,
-                        to && !props.to && !props.disabled
+                        to
                             ? {
                                   ...props,
                                   to,
@@ -1086,8 +1094,9 @@
                 return function (props) {
                     const enabled = useNewTab();
                     const button = fn(props);
-                    const href = enabled ? sidebarHref(props) : undefined;
-                    if (!href || button.props.disabled) return button;
+                    const href =
+                        enabled && !button.props.disabled && sidebarHref(props);
+                    if (!href) return button;
                     const { type, disabled, onClick, ...attributes } =
                         button.props;
                     return native.createElement("a", {
@@ -1100,9 +1109,12 @@
             sidebarRow(fn) {
                 return function (props) {
                     const enabled = useNewTab();
-                    const href = enabled ? sidebarHref(props) : undefined;
-                    if (!href || props.hasNavigationLink || props.isDisabled)
-                        return native.createElement(fn, props);
+                    const href =
+                        enabled &&
+                        !props.hasNavigationLink &&
+                        !props.isDisabled &&
+                        sidebarHref(props);
+                    if (!href) return native.createElement(fn, props);
                     const [content, ...actions] = props.children;
                     return native.createElement(
                         fn,
@@ -1127,7 +1139,7 @@
                     );
                 };
             },
-            projectHref: (id) => native.projectHref(id),
+            projectHref: (id) => native.projectHref?.(id),
             scope(fn) {
                 return after(fn, (_, scope) => {
                     if (scope.scope.__scopeBrand === "AppScope") {
@@ -2370,6 +2382,21 @@
                 throw new Error(`${label}匹配到 ${items.length} 个结果`);
             return items[0];
         };
+        const imported = (target, reference, label) => {
+            const [namespace, key] = reference.split(".");
+            const [, id] = single(
+                [
+                    ...target.source.matchAll(
+                        new RegExp(
+                            `(?<![\\w$])${RegExp.escape(namespace)}=[\\w$]+\\("([^"]+)"\\)`,
+                            "g",
+                        ),
+                    ),
+                ],
+                label,
+            );
+            return [id, key];
+        };
         // 函数声明在入口前完成提升，词法绑定保留为状态引用。
         const declarations = (target) => {
             if (!target.declarations) {
@@ -2617,26 +2644,25 @@
             reactModule,
         );
 
-        module(
-            "侧栏路由模块",
-            (source) =>
-                source.includes("destinationId:") &&
-                source.includes('rail:"fixed"') &&
-                source.includes("routeKind"),
-            (routes) => {
-                const [exportName] = single(
-                    Object.entries(
-                        getChatgptModuleExports(routes.source),
-                    ).filter(
-                        ([, name]) =>
-                            typeof name !== "function" &&
-                            !routes.source.includes(`function ${name}(`),
+        const sidebarFeatures = (source) =>
+            source.includes("availableDestinations:") &&
+            /onRestore:(?:[\w$]+|\([\w$,]*\))=>/.test(source);
+        module("侧栏路由模块", sidebarFeatures, (routes) => {
+            const table = single(
+                [
+                    ...new Set(
+                        Array.from(
+                            routes.source.matchAll(
+                                /([\w$]+\.[\w$]+)\.home\.destinationId\b/g,
+                            ),
+                            (m) => m[1],
+                        ),
                     ),
-                    "侧栏路由表",
-                );
-                bindings.sidebarRoutes = [routes.id, exportName];
-            },
-        );
+                ],
+                "侧栏路由表",
+            );
+            bindings.sidebarRoutes = imported(routes, table, "侧栏路由表导入");
+        });
 
         for (const [name, label, predicate, resolve] of [
             [
@@ -2681,7 +2707,7 @@
                 (navigation) => {
                     navigation.source = navigation.source.replaceAll(
                         destination,
-                        '"data-checker-next-href":$1.newTabPath??$1.href,$&',
+                        '"data-checker-next-href":$1.browserHref??$1.href,$&',
                     );
                 },
             );
@@ -2723,19 +2749,12 @@
             },
         );
 
-        module(
-            "侧栏功能入口模块",
-            (source) =>
-                /onSelect:(?:\(\)|[\w$]+)=>/.test(source) &&
-                /onRestore:\(\)=>/.test(source) &&
-                source.includes("isCurrentDestination:"),
-            (features) => {
-                features.source = features.source.replaceAll(
-                    /onSelect:(?:\(\)|[\w$]+)=>\{(?:[\w$]+\(\),)?[\w$]+\(("[^"\\]+"|[\w$]+\.[\w$]+)(?=[,)])/g,
-                    "href:$1,$&",
-                );
-            },
-        );
+        module("侧栏功能入口模块", sidebarFeatures, (features) => {
+            features.source = features.source.replaceAll(
+                /onSelect:(?:\([\w$,]*\)|[\w$]+)=>\{(?:(?:[\w$]+|\(0,[\w$]+\.[\w$]+\))\([^()]*\),)?[\w$]+\(("\/[^"\\]*"|[\w$]+\.[\w$]+|`(?:[^`\\$]|\$\{[\w$]+\.[\w$]+\})+`)(?=[,)])/g,
+                "href:$1,$&",
+            );
+        });
 
         const modelPicker = (source) =>
             [
@@ -2805,19 +2824,11 @@
                     ],
                     "会话 ID 状态",
                 );
-                const [namespace, key] = selector.split(".");
-                const [, id] = single(
-                    [
-                        ...page.source.matchAll(
-                            new RegExp(
-                                `(?<![\\w$])${RegExp.escape(namespace)}=[\\w$]+\\("([^"]+)"\\)`,
-                                "g",
-                            ),
-                        ),
-                    ],
+                bindings.serverId = imported(
+                    page,
+                    selector,
                     "会话 ID 状态导入",
                 );
-                bindings.serverId = [id, key];
                 wrap(page, view, `${api}.chatView`);
             },
             "chat",
