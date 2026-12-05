@@ -1432,7 +1432,11 @@
                 const fn = props.handlePaste;
                 props.handlePaste = function (view, ...args) {
                     const state = composers.get(view);
-                    if (!state?.handler || chatgptPasteMode === "native")
+                    if (
+                        !state?.handler ||
+                        chatgptPasteMode === "native" ||
+                        (chatgptPasteMode === "auto" && !native.isPromptTooLong)
+                    )
                         return fn.call(this, view, ...args);
                     const paste = { mode: chatgptPasteMode, upload: null };
                     const dispatch = view.dispatch;
@@ -1487,29 +1491,23 @@
                     return fn(props);
                 };
             },
-            actionRow(fn) {
-                function ActionRow(props) {
-                    const enabled = useEarlyActions();
-                    return native.createElement(fn, {
-                        ...props,
-                        alwaysShowActions: props.alwaysShowActions || enabled,
-                    });
-                }
-                return (props) =>
-                    native.createElement(
-                        props.getMessageCopy ? ActionRow : fn,
-                        props,
-                    );
+            actionRow(props) {
+                const enabled = useEarlyActions();
+                return native.createElement(native.actionRow, {
+                    ...props,
+                    alwaysShowActions: props.alwaysShowActions || enabled,
+                });
             },
-            turnActions(fn, actions) {
+            turnActions(fn, getActions) {
                 const containsActions = (node) =>
-                    node?.type === actions ||
+                    node?.type === getActions() ||
                     (node?.type === native.Fragment &&
                         [node.props.children].flat().some(containsActions));
                 return bridge.messageActions(function (props) {
                     const result = fn(props);
                     if (
                         !chatgptEarlyActionsEnabled ||
+                        !AssistantInfo ||
                         !result ||
                         props.turnActions !== undefined ||
                         result.props.children.some(containsActions)
@@ -1806,7 +1804,7 @@
                                     props.assistantItem?.messageId,
                             },
                             result ??
-                                (chatgptEarlyActionsEnabled
+                                (chatgptEarlyActionsEnabled && native.actionRow
                                     ? native.createElement(
                                           native.ErrorBoundary,
                                           null,
@@ -2404,6 +2402,23 @@
                 label,
             );
             return [id, key];
+        };
+        const local = (target, [id, key], label) => {
+            const [, require] = target.source.match(
+                /^[^(]+\([^,]+,[^,]+,([^)]*)\)\{/,
+            );
+            const [, namespace] = single(
+                [
+                    ...target.source.matchAll(
+                        new RegExp(
+                            `([\\w$]+)=${RegExp.escape(require)}\\("${RegExp.escape(id)}"\\)`,
+                            "g",
+                        ),
+                    ),
+                ],
+                label,
+            );
+            return `${namespace}.${key}`;
         };
         // 函数声明在入口前完成提升，词法绑定保留为状态引用。
         const declarations = (target) => {
@@ -3010,6 +3025,15 @@
                     "响应状态接口",
                 );
                 content.bindings.status = [imports[status[1]], status[2]];
+            },
+        );
+        const checksTurn = (source) =>
+            source.includes(".suppressTurnActions") &&
+            /"in_progress"!==[\w$]+\.status/.test(source);
+        const turnCondition = module(
+            "轮次操作栏条件模块",
+            checksTurn,
+            (content) => {
                 const actions = exported(content, "轮次操作栏条件", (source) =>
                     source.includes(".suppressTurnActions"),
                 );
@@ -3033,6 +3057,7 @@
                         ),
                 );
             },
+            "chat",
         );
 
         module(
@@ -3557,50 +3582,88 @@
             "chat",
         );
 
+        const actionRowProps = (source) =>
+            source.includes("getCopyText:") &&
+            source.includes("beforeOverflowActions:") &&
+            source.includes("trailingActions:");
+        const actionRowModule = module(
+            "原生操作栏组件模块",
+            actionRowProps,
+            (row) => {
+                const render = exported(row, "原生操作栏组件", actionRowProps);
+                row.bindings.actionRow = [row.id, render.exportName];
+            },
+            "chat",
+        );
+        const messageModule = (source) =>
+            source.includes("getCopyHtml") && source.includes("sourcesAction:");
+        const userMessage = (messages) =>
+            declared(
+                messages,
+                "消息组件",
+                (source) =>
+                    source.includes('"user-message"') &&
+                    /sentAtMs:[\w$]+\.sentAtMs\b/.test(source),
+            );
+        const messageActions = (messages) =>
+            declared(
+                messages,
+                "消息操作栏",
+                (source) =>
+                    source.includes("assistantItem:") &&
+                    source.includes("copyText:"),
+            );
         module(
-            "消息操作模块",
-            (source) =>
-                source.includes("getCopyHtml") &&
-                source.includes("sourcesAction:"),
+            "消息复制入口模块",
+            messageModule,
             (messages) => {
-                const renderMessage = declared(
-                    messages,
-                    "消息组件",
-                    (source) =>
-                        source.includes('"user-message"') &&
-                        /sentAtMs:[\w$]+\.sentAtMs\b/.test(source),
-                );
-                const renderActions = declared(
-                    messages,
-                    "消息操作栏",
-                    (source) =>
-                        source.includes("assistantItem:") &&
-                        source.includes("copyText:"),
-                );
-                const actionsSource =
-                    declarations(messages)[renderActions].toString();
-                const actions = { source: actionsSource };
-                const copyProps = (source) => {
+                for (const [name, field] of [
+                    [userMessage(messages), "copyContentRef:"],
+                    [messageActions(messages), "copyText:"],
+                ]) {
+                    const source = declarations(messages)[name].toString();
                     const [, props] = source.match(
                         /^function [\w$]+\(([\w$]+)\)/,
                     );
-                    return source.replace(
+                    const component = { source };
+                    replace(
+                        component,
                         "{",
-                        () =>
-                            `{const checkerCopy=()=>${api}.copyMessage(${props});`,
+                        `{const checkerCopy=()=>${api}.copyMessage(${props});`,
                     );
-                };
-                const userSource =
-                    declarations(messages)[renderMessage].toString();
-                replace(
+                    replace(
+                        component,
+                        field,
+                        `getMessageCopy:checkerCopy,${field}`,
+                    );
+                    replace(messages, source, component.source);
+                }
+            },
+            "chat",
+        );
+        module(
+            "消息信息模块",
+            messageModule,
+            (messages) => {
+                const user = userMessage(messages),
+                    actions = messageActions(messages);
+                append(
                     messages,
-                    userSource,
-                    copyProps(userSource).replaceAll(
-                        "copyContentRef:",
-                        "getMessageCopy:checkerCopy,copyContentRef:",
-                    ),
+                    `${user}=${api}.message(${user});${actions}=${api}.message(${actions},true);`,
                 );
-                actions.source = copyProps(actions.source);
+            },
+            "chat",
+            reactModule,
+            contentModule,
+        );
+        module(
+            "消息操作模块",
+            messageModule,
+            (messages) => {
+                const renderActions = messageActions(messages);
+                const actionsSource =
+                    declarations(messages)[renderActions].toString();
+                const actions = { source: actionsSource };
                 const [, item] = single(
                     [...actions.source.matchAll(/assistantItem:([\w$]+)/g)],
                     "助手消息参数",
@@ -3633,8 +3696,14 @@
                 replace(
                     actions,
                     "copyText:",
-                    "getMessageCopy:checkerCopy,copyText:checkerCopyText?checkerCopyText:",
+                    "copyText:checkerCopyText?checkerCopyText:",
                 );
+                const row = local(
+                    messages,
+                    bindings.actionRow,
+                    "原生操作栏导入",
+                );
+                replace(actions, `(${row},{`, `(${api}.actionRow,{`);
                 replace(messages, actionsSource, actions.source);
                 const renderTurn = declared(messages, "会话轮次", (source) =>
                     source.includes(`(${renderActions},{`),
@@ -3648,22 +3717,7 @@
                     ],
                     "轮次消息来源",
                 );
-                const [moduleId, exportName] = bindings.turnActions;
-                const [, require] = messages.source.match(
-                    /^[^(]+\([^,]+,[^,]+,([^)]*)\)\{/,
-                );
-                const [, namespace] = single(
-                    [
-                        ...messages.source.matchAll(
-                            new RegExp(
-                                `([\\w$]+)=${RegExp.escape(require)}\\("${RegExp.escape(moduleId)}"\\)`,
-                                "g",
-                            ),
-                        ),
-                    ],
-                    "操作栏条件模块导入",
-                );
-                const check = `(0,${namespace}.${exportName})`;
+                const check = `(0,${local(messages, bindings.turnActions, "操作栏条件模块导入")})`;
                 const [condition] = single(
                     [
                         ...turn.matchAll(
@@ -3690,8 +3744,25 @@
                 );
                 append(
                     messages,
-                    `${renderMessage}=${api}.message(${renderMessage});${renderActions}=${api}.messageActions(${api}.message(${renderActions},true));${renderTurn}=${api}.turnActions(${renderTurn},${renderActions});`,
+                    `${renderActions}=${api}.messageActions(${renderActions});${renderTurn}=${api}.turnActions(${renderTurn},()=>${renderActions});`,
                 );
+            },
+            "chat",
+            reactModule,
+            turnCondition,
+            copyModule,
+            actionRowModule,
+        );
+        module(
+            "分支菜单模块",
+            (source) =>
+                source.includes(
+                    'id:"chatgptConversations.messageActions.more"',
+                ) &&
+                source.includes(
+                    'id:"chatgptConversations.messageActions.branchInNewChat"',
+                ),
+            (messages) => {
                 const menu = declared(messages, "消息菜单", (source) =>
                     source.includes(
                         'id:"chatgptConversations.messageActions.more"',
@@ -3708,8 +3779,6 @@
                 );
             },
             "chat",
-            contentModule,
-            copyModule,
             subscriptionModule,
             pageModule,
         );
@@ -3774,11 +3843,6 @@
                             click +
                             source.slice(write.index),
                     );
-                    if (role === "assistant")
-                        append(
-                            button,
-                            `${api}.register({actionRow:${fn}});${fn}=${api}.actionRow(${fn});`,
-                        );
                 },
                 "chat",
             );
