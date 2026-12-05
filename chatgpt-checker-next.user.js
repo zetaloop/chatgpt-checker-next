@@ -1431,8 +1431,9 @@
                 pasteThreshold(bridge.pasteMode(event), threshold),
             clipboardThreshold: (view, threshold) =>
                 pasteThreshold(composers.get(view)?.paste?.mode, threshold),
-            paste(fn) {
-                return function (view, ...args) {
+            paste(props) {
+                const fn = props.handlePaste;
+                props.handlePaste = function (view, ...args) {
                     const state = composers.get(view);
                     if (!state?.handler || chatgptPasteMode === "native")
                         return fn.call(this, view, ...args);
@@ -1461,6 +1462,7 @@
                         view.dispatch = dispatch;
                     }
                 };
+                return props;
             },
             pasteHandler(controller, fn) {
                 const state = composerState(controller.view);
@@ -3857,17 +3859,23 @@
                 source.includes("handlePaste(") &&
                 source.includes('emit("pasted-text",'),
             (editor) => {
-                const [handler, args] = single(
-                    [...editor.source.matchAll(/handlePaste\(([\w$,]+)\)\{/g)],
+                const [, view] = single(
+                    [...editor.source.matchAll(/handlePaste\(([\w$]+),/g)],
                     "粘贴处理入口",
                 );
-                const view = args.split(",")[0];
-                replace(
-                    editor,
-                    handler,
-                    `handlePaste:${api}.paste(function(${args}){`,
+                const [create, start, props] = single(
+                    [
+                        ...editor.source.matchAll(
+                            /\b(new [\w$.]+\([^,()]*,)([\w$]+)\)/g,
+                        ),
+                    ].filter(([, , props]) =>
+                        new RegExp(
+                            `(?<![\\w$.])${RegExp.escape(props)}\\.handlePaste\\b`,
+                        ).test(editor.source),
+                    ),
+                    "编辑器粘贴配置",
                 );
-                replace(editor, "},handleDrop(", "}),handleDrop(");
+                replace(editor, create, `${start}${api}.paste(${props}))`);
                 const [condition, size, threshold] = single(
                     [
                         ...editor.source.matchAll(
