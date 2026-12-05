@@ -489,7 +489,6 @@
             if (mode === "auto" || mode === "file") return 1;
             return threshold;
         };
-        const report = reportChatgptInjectionFailure;
         const subscribeNewTab = (listener) => {
             pageWindow.addEventListener(CHATGPT_NEW_TAB_EVENT, listener);
             return () =>
@@ -529,7 +528,7 @@
                 try {
                     callback(args, result);
                 } catch (error) {
-                    report(error);
+                    reportChatgptOperationFailure("读取原生状态", error);
                 }
                 return result;
             }
@@ -635,12 +634,12 @@
                         };
                         updateChatgptLocaleInfo();
                     } catch (error) {
-                        report(error);
+                        reportChatgptOperationFailure("读取地区与时区", error);
                     }
                 });
                 watchedEnvironmentScope = scope;
             } catch (error) {
-                report(error);
+                reportChatgptOperationFailure("订阅地区与时区", error);
             }
         };
         const applyOrigin = (conversation) => {
@@ -951,7 +950,10 @@
                             );
                             setState("success");
                         } catch (error) {
-                            report(error);
+                            reportChatgptOperationFailure(
+                                message ? "复制消息" : "复制全文",
+                                error,
+                            );
                             setState("error");
                         } finally {
                             copying.current = false;
@@ -1046,7 +1048,10 @@
                             return { failed: true };
                         }
                         componentDidCatch(error) {
-                            report(error);
+                            reportChatgptOperationFailure(
+                                "渲染增强组件",
+                                error,
+                            );
                         }
                         render() {
                             return this.state.failed
@@ -2053,7 +2058,7 @@
                         undefined
                     );
                 } catch (error) {
-                    report(error);
+                    reportChatgptOperationFailure("复制消息", error);
                 }
             },
             getMessageText(item, conversationId) {
@@ -2268,7 +2273,6 @@
                     }
                     scheduleState();
                 } catch (error) {
-                    report(error);
                     if (
                         active &&
                         activeControl() === active &&
@@ -2276,7 +2280,7 @@
                     ) {
                         active.error = String(error);
                         scheduleState();
-                    }
+                    } else reportChatgptOperationFailure("切换模型", error);
                 }
             },
         );
@@ -4203,7 +4207,7 @@
             await pageWindow.__checkerNextRuntimeModelBridge?.refreshAccounts();
             updateChatgptInjectionStatus();
         } catch (error) {
-            reportChatgptInjectionFailure(`更新会员设置失败：${error}`);
+            reportChatgptOperationFailure("更新会员设置", error);
         }
     }
 
@@ -4357,6 +4361,10 @@
         updateChatgptInjectionStatus();
     }
 
+    function reportChatgptOperationFailure(operation, error) {
+        console.error(`[CheckerNext] ${operation}失败：`, error);
+    }
+
     function updateChatgptInjectionStatus() {
         if (!isChatgptMode) return;
         const status = document.getElementById("chatgpt-injection-status");
@@ -4482,14 +4490,12 @@
             CHATGPT_RUNTIME_MODEL_STATE_EVENT,
             (event) => {
                 if (!event.detail || typeof event.detail !== "object") {
-                    reportChatgptInjectionFailure(
-                        "ChatGPT 运行时模型返回了无效状态。",
-                    );
+                    reportChatgptFailure("ChatGPT 运行时模型返回了无效状态。");
                     return;
                 }
                 chatgptRuntimeModelState = event.detail;
                 if (event.detail.error) {
-                    reportChatgptInjectionFailure(
+                    reportChatgptFailure(
                         `ChatGPT 运行时模型出错：${event.detail.error}`,
                     );
                 }
