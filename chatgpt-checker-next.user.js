@@ -596,6 +596,13 @@
     },
   );
 
+  const dotRoom = registerEntry({
+    label: "Dot 消息入口",
+    predicate: (s) => s.includes(".DotConversationRoute") && s.includes("MessagingRoomView"),
+    page: "dot",
+    lazy: "MessagingRoomView",
+  });
+
   function installModuleInjection() {
     injectionStarted = true;
     const prototype = pageWindow.Function.prototype;
@@ -652,27 +659,31 @@
           (e) => (e.page === undefined || e.page === page) && (!e.use || e.use(items, page)),
         );
         const pending = ids.filter((id) => !routeModules?.[id]);
-        const loading = pendingLoads > 0 && activeEntries.some((e) => e.id === undefined);
-        if (pending.length || loading) {
-          return { delivered: false, pending, loading, errors: [], refresh: [] };
-        }
+        if (pending.length)
+          return { delivered: false, pending, loading: pendingLoads > 0, errors: [], refresh: [] };
         const errors = [];
         const refresh = [];
         const unseen = [];
         for (const entry of activeEntries) {
+          if (entry.after && !entry.after.applied) continue;
           const feature = entry.use?.(items, page);
           const prefix = feature ? `${feature}：` : "";
           if (entry.error) errors.push(prefix + entry.error);
           else if (entry.id === undefined) errors.push(`${prefix}${entry.label}匹配到 0 个结果`);
           else if (entry.needsRefresh) refresh.push(feature || entry.label);
-          else if (((entry.onExports || entry.imports) && !entry.applied) || entry.pendingImports)
+          else if (entry.loadError)
+            pending.push(`${entry.label}（路由资源加载失败：${entry.loadError}）`);
+          else if (
+            ((entry.onExports || entry.imports || entry.lazy) && !entry.applied) ||
+            entry.pendingImports
+          )
             pending.push(prefix + entry.label);
           else if (entry.rules?.some((rule) => !rule.seen)) unseen.push(prefix + entry.label);
         }
         return {
           delivered: true,
           pending,
-          loading: false,
+          loading: activeEntries.some((e) => e.loading),
           errors,
           refresh: [...new Set(refresh)],
           unseen,
@@ -696,7 +707,7 @@
         renderInjectionStatus();
       }
 
-      const needsFactory = (entry) => entry.onExports || entry.rules || entry.imports;
+      const needsFactory = (entry) => entry.onExports || entry.rules || entry.imports || entry.lazy;
       const failed = (entry, error) => {
         entry.error = `${entry.label}挂接失败：${error}`;
         schedule();
@@ -712,7 +723,30 @@
         }
       };
 
+      const observeLoader = (entry, component) => {
+        const prefetch = (...args) => {
+          const promise = component.prefetch(...args);
+          entry.loadError = undefined;
+          entry.loading = true;
+          schedule();
+          // 原生 prefetch 会吸收加载异常，完成后由组件自身确认结果。
+          const settle = () => {
+            entry.loading = false;
+            entry.applied = component.isLoaded();
+            entry.error = entry.applied ? undefined : `${entry.label}加载失败`;
+            schedule();
+          };
+          promise.then(settle, settle);
+          return promise;
+        };
+        return new Proxy(component, {
+          get: (target, key, receiver) =>
+            key === "prefetch" ? prefetch : Reflect.get(target, key, receiver),
+        });
+      };
+
       const createRecordRequire = (record, active, source) => {
+        const loader = active.find((entry) => entry.lazy);
         const imports = new Map();
         for (const entry of active) {
           if (!entry.imports) continue;
@@ -731,14 +765,29 @@
           }
         }
         const views = new Map();
+        const loadChunk = (...args) => {
+          const promise = require.e(...args);
+          promise.catch((error) => {
+            reportOperationFailure("加载路由资源", error);
+            if (!loader.applied && !loader.loading) {
+              loader.loadError = error;
+              schedule();
+            }
+          });
+          return promise;
+        };
         return new Proxy(configurableRequire, {
+          get: (target, key, receiver) =>
+            loader && key === "e" ? loadChunk : Reflect.get(target, key, receiver),
           apply(target, receiver, args) {
             const ns = Reflect.apply(target, receiver, args);
             const id = args[0];
             if (views.has(id)) return views.get(id);
             const rules = record.componentHooks && isElementFactoryHost(ns);
-            if (!rules && !imports.has(id)) return ns;
+            const component = loader && ns?.[loader.lazy];
+            if (!rules && !component && !imports.has(id)) return ns;
             const view = Object.create(ns);
+            if (component) defineValue(view, loader.lazy, observeLoader(loader, component));
             if (rules) {
               for (const key of ["jsx", "jsxs", "createElement"]) {
                 const raw = ns[key];
@@ -776,7 +825,7 @@
           record.componentHooks = active.some((e) => e.rules);
           const source = record.factory.toString();
           const req =
-            record.componentHooks || active.some((e) => e.imports)
+            record.componentHooks || active.some((e) => e.imports || e.lazy)
               ? createRecordRequire(record, active, source)
               : configurableRequire;
           const result = record.factory.call(this, module, exports, req);
@@ -835,7 +884,8 @@
             enabled = true;
             if (cached && entry.readOnly && !entry.applied)
               applyExports(entry, require.c[id].exports, record.factory.toString());
-            entry.needsRefresh = cached && (entry.rules ? !record.componentHooks : !entry.applied);
+            entry.needsRefresh =
+              cached && !entry.lazy && (entry.rules ? !record.componentHooks : !entry.applied);
           }
           if (!cached) rawModules[id] = enabled ? wrapFactory(record) : record.factory;
         }
@@ -1368,7 +1418,7 @@
             return null;
           },
         ),
-      { page: "dot" },
+      { page: "dot", after: dotRoom },
     );
 
     const isConvOrigin = (s) =>
@@ -1962,7 +2012,7 @@
           });
           queueMicrotask(() => copyButton.signal.notify());
         }),
-      { page: "dot", use: usesCopy },
+      { page: "dot", use: usesCopy, after: dotRoom },
     );
 
     wrapComponent(
@@ -2001,7 +2051,7 @@
           },
         ],
       ],
-      { page: "dot", use: usesCopy },
+      { page: "dot", use: usesCopy, after: dotRoom },
     );
 
     function fillDotSlot(node, fill) {
@@ -2061,6 +2111,7 @@
       ],
       {
         page: "dot",
+        after: dotRoom,
         use: usesCopy,
         onExports: bindButtons(toolbarButton, [
           "dotControl",
@@ -2076,6 +2127,7 @@
       s.includes(".preview") && s.includes(".attachments.filter(") && s.includes(".lex(");
     bind("dotText", "Dot 消息正文模块", formatsDotText, formatsDotText, {
       page: "dot",
+      after: dotRoom,
       use: usesCopy,
     });
 
