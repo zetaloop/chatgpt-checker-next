@@ -264,8 +264,11 @@
 
   const imported = (source, reference, label) => {
     const [ns, key] = reference.split(".");
-    const pattern = new RegExp(`(?<![\\w$])${RegExp.escape(ns)}=[\\w$]+\\("([^"]+)"\\)`, "g");
-    return [single([...source.matchAll(pattern)], label)[1], key];
+    const pattern = new RegExp(
+      `(?<![\\w$.])${RegExp.escape(ns)}=(?:\\((?:[\\w$]+\\("[^"]+"\\),)+)?[\\w$]+\\("([^"]+)"\\)`,
+      "g",
+    );
+    return [singleRef(source, pattern, label), key];
   };
 
   const bindModuleRef = (name, [moduleId, exportKey]) => {
@@ -2956,141 +2959,113 @@
       return value;
     };
 
-    hook(
-      "侧栏入口模块",
-      (s) => s.includes("topLevelDestinationIds:") && s.includes("availableDestinations:"),
-      (_, source) => {
-        const [, context] = single(
-          [
-            ...source.matchAll(
-              /\.jsxs\)\(([\w$]+\.[\w$]+),\{value:[\w$]+,children:\[[\w$]+,[\w$]+\]/g,
-            ),
-          ],
-          "侧栏入口上下文",
-        );
-        native.sidebarContext = valueOf(source, context);
-        const callers = new Set(
-          [...source.matchAll(/(?<![\w$.])([\w$]+)\("\/[^"]*",\{state:/g)].map((m) => m[1]),
-        );
-        const hooks = [...source.matchAll(/(?<![\w$.])([\w$]+)=\(0,([\w$]+\.[\w$]+)\)\(\)/g)];
-        const navigate = single(
-          [...new Set(hooks.filter((m) => callers.has(m[1])).map((m) => m[2]))],
-          "侧栏导航接口",
-        );
-        const aliases = hooks
-          .filter((m) => m[2] === navigate)
-          .map((m) => RegExp.escape(m[1]))
-          .join("|");
-        const call = new RegExp(
-          "(?<![\\w$.])(?:" +
-            aliases +
-            ')\\((?:"(/[^"\\\\]*)"|([\\w$]+(?:\\.[\\w$]+)+)|`\\$\\{([\\w$.]+)\\}([^`$]*)`)(?=[,)])',
-        );
-        native.destinationHref = (item) => {
-          const handler = item.onSelect?.toString();
-          if (!handler || !source.includes(handler)) return;
-          const m = call.exec(handler);
-          if (!m) return;
-          if (m[1]) return m[1];
-          const base = valueOf(source, m[2] ?? m[3]);
-          if (typeof base === "string" && base.startsWith("/")) return base + (m[4] ?? "");
-        };
-      },
-      { use: usesLinks },
-    );
-
-    hook(
+    read(
       "侧栏资料导航模块",
       (s) =>
-        s.includes(".activate()") &&
-        s.includes(',"library")') &&
-        s.includes(',"sites")') &&
-        s.includes("sidebarArea:"),
+        s.includes('"library"') &&
+        s.includes('"sites"') &&
+        s.includes('"automations"') &&
+        s.includes('"sidebar"'),
       (exports, source) => {
-        const find = (name, match) => findExport(exports, name, matchFunction(match))[1].toString();
-        const library = find(
-          "资料库导航",
-          (s) => s.includes(".activate()") && s.includes(',"sidebar")'),
-        );
+        const find = (name) =>
+          directCalls(
+            findExport(
+              exports,
+              name,
+              matchFunction((s) => s.includes(`"${name}"`)),
+            )[1].toString(),
+          );
         const [, format, location] = single(
-          [
-            ...library.matchAll(
-              /\(0,([\w$.]+)\)\([\w$]+\?\?\(0,([\w$.]+)\)\([\w$]+\),"sidebar"\)/g,
-            ),
-          ],
+          [...find("library").matchAll(/([\w$.]+)\([\w$]+\?\?([\w$.]+)\([\w$]+\),"sidebar"\)/g)],
           "资料库浏览器地址",
         );
-        const sites = find("站点导航", (s) => s.includes(',"sites")') && s.includes("return void"));
-        const [, flag, base, space] = single(
-          [
-            ...sites.matchAll(
-              /!\w+\.get\(([\w$.]+)\)\)return void [\w$]+\("([^"\\]+)",\{state:[\w$]+\}\);let [\w$]+=([\w$.]+),/g,
-            ),
-          ],
+        const [, flag, space, base] = single(
+          [...find("sites").matchAll(/\.get\(([\w$.]+)\)\)*\?([\w$.]+):"(\/[^"]+)"/g)],
           "站点浏览器地址",
         );
-        native.libraryHref = (scope) =>
-          valueOf(source, format)(valueOf(source, location)(scope), "sidebar");
-        native.sitesHref = (scope) =>
-          scope.get(valueOf(source, flag)) ? valueOf(source, space) : base;
+        const automations = singleRef(find("automations"), /([\w$]+\.[\w$]+)\(\)/g, "自动化地址");
+        const formatLibrary = valueOf(source, format);
+        const libraryLocation = valueOf(source, location);
+        const spaceEnabled = valueOf(source, flag);
+        const sitesPath = valueOf(source, space);
+        native.sidebarPaths = {
+          "builtin:library": (scope) => formatLibrary(libraryLocation(scope), "sidebar"),
+          "builtin:sites": (scope) => (scope.get(spaceEnabled) ? sitesPath : base),
+          "builtin:automations": valueOf(source, automations),
+        };
       },
-      { use: usesLinks, provides: ["libraryHref", "sitesHref"] },
+      { use: usesLinks, provides: ["sidebarPaths"] },
     );
 
-    hook(
-      "插件目录导航模块",
-      (s) =>
-        s.includes("pluginDirectoryEntrypoint:") &&
-        s.includes("CodexNavClicked") &&
-        /\{item:[\w$]+\?"/.test(s),
-      (exports) => {
-        const fn = findExport(
-          exports,
-          "插件目录导航",
-          matchFunction((s) => s.includes("pluginDirectoryEntrypoint:")),
-        )[1];
-        const [, flag, yes, no] = single(
-          [...fn.toString().matchAll(/\{item:([\w$]+)\?"([^"]+)":"([^"]+)"\}/g)],
-          "插件入口类型",
-        );
-        const [, first, second] = single(
-          [
-            ...fn
-              .toString()
-              .matchAll(
-                new RegExp(
-                  `\\(${RegExp.escape(flag)}\\?"(/[^"\\\\]+)":"(/[^"\\\\]+)",\\{state:`,
-                  "g",
-                ),
-              ),
-          ],
-          "插件入口地址",
-        );
-        native.pluginHrefs = new Map([
-          [yes, first],
-          [no, second],
-        ]);
-      },
-      { use: usesLinks, provides: ["pluginHrefs"] },
-    );
-
-    const lookupDestinationPath = (item) => {
-      const direct = item.browserHref ?? item.href;
-      if (direct) return direct;
-      const app = item.icon?.props?.entry ?? item.endContent?.props?.entry;
-      if (app?.path && item.id === `mcp:${app.id}`) return app.path;
-      const href = native.destinationHref?.(item);
-      if (href) return href;
-      if (item.peekProductMode === "codex") return "/codex";
-      if (item.id === "builtin:library" && shared.appScope)
-        return native.libraryHref?.(shared.appScope);
-      if (item.id === "builtin:sites" && shared.appScope)
-        return native.sitesHref?.(shared.appScope);
-      if (item.id === "builtin:skills") return native.pluginHrefs?.get(item.analyticsDestination);
-      return Object.values(native.sidebarRoutes ?? {}).find(
-        (route) => route.destinationId === item.id,
-      )?.path;
+    const navigationTargets = (s) =>
+      s.includes("availableDestinations:") && s.includes("browserHref:");
+    let sidebarContext;
+    const withHref = (item) => {
+      if (item.disabled || item.browserHref != null) return item;
+      try {
+        const app = item.icon?.props?.entry;
+        const path = native.sidebarPaths?.[item.id];
+        const browserHref =
+          app && item.id === `mcp:${app.id}`
+            ? app.path
+            : path
+              ? path(shared.appScope)
+              : native.destinationHref?.(item);
+        if (browserHref) return { ...item, browserHref };
+      } catch (error) {
+        reportOperationFailure(`读取侧栏地址 ${item.id}`, error);
+      }
+      return item;
     };
+    wrapComponent(
+      "侧栏入口模块",
+      navigationTargets,
+      [
+        navigationTargets,
+        (fn) => (props) => {
+          const enabled = newTab.use();
+          const provider = fn(props);
+          const { value } = provider.props;
+          sidebarContext = provider.type;
+          return native.useMemo(
+            () =>
+              enabled
+                ? native.cloneElement(provider, {
+                    value: {
+                      ...value,
+                      availableDestinations: value.availableDestinations.map(withHref),
+                    },
+                  })
+                : provider,
+            [provider, enabled],
+          );
+        },
+      ],
+      {
+        use: usesLinks,
+        onExports(_, source) {
+          const aliases = new Set(
+            Array.from(source.matchAll(/(?<![\w$.])([\w$]+)\("\/[^"\\]*"[,)]/g), (m) =>
+              RegExp.escape(m[1]),
+            ),
+          );
+          if (!aliases.size) throw new Error("侧栏导航接口未找到");
+          const call = new RegExp(
+            `(?<![\\w$.])(?:${[...aliases].join("|")})` +
+              '\\((?:"(/[^"\\\\]*)"|([\\w$]+(?:\\.[\\w$]+)+)|`\\$\\{([\\w$.]+)\\}([^`$]*)`)(?=[,)])',
+          );
+          native.destinationHref = (item) => {
+            const handler = item.onSelect?.toString();
+            if (!handler || !source.includes(handler)) return;
+            const m = call.exec(handler);
+            if (!m) return;
+            if (m[1]) return m[1];
+            const base = valueOf(source, m[2] ?? m[3]);
+            if (typeof base === "string" && base.startsWith("/")) return base + (m[4] ?? "");
+          };
+        },
+      },
+    );
 
     const useSidebarHref = (props) => {
       const direct = props.browserHref ?? props.href;
@@ -3105,19 +3080,14 @@
       if (projectId) return native.projectHref?.(projectId);
       const destination = props.destinationId ?? props["data-sidebar-destination"];
       if (!destination) return;
+      if (destination === "builtin:orbit") return native.dotHref?.("home");
       const orbitPrefix = "builtin:orbit:";
       if (destination.startsWith(orbitPrefix))
         return native.dotHref?.(destination.slice(orbitPrefix.length));
-      const context = native.sidebarContext;
       const item =
-        context &&
-        native.use(context)?.availableDestinations.find((entry) => entry.id === destination);
-      if (!item || item.disabled) return;
-      try {
-        return lookupDestinationPath(item);
-      } catch (error) {
-        reportOperationFailure(`读取侧栏地址 ${destination}`, error);
-      }
+        sidebarContext &&
+        native.use(sidebarContext)?.availableDestinations.find((entry) => entry.id === destination);
+      if (item && !item.disabled) return item.browserHref;
     };
 
     const isModifiedClick = (e) =>
@@ -3133,9 +3103,7 @@
     };
 
     const navItem = (s) =>
-      s.includes("excludeFromNavigation:") &&
-      s.includes('"data-sidebar-destination":') &&
-      s.includes("animatedIcon:");
+      s.includes('"data-sidebar-destination":') && s.includes('"data-sidebar-cycle-item":');
     wrap(
       "侧栏导航组件模块",
       navItem,
@@ -3192,26 +3160,28 @@
       { use: usesLinks },
     );
 
-    wrap(
-      "侧栏按钮链接模块",
-      (s) => /let ([\w$]+)=[\w$]+=>\{let\{type:/.test(s) && s.includes('"data-uniform"'),
-      (s) => s.includes('"data-uniform"') && s.includes("type:"),
-      (fn) => (props) => {
-        const enabled = newTab.use();
-        const button = fn(props);
-        const href =
-          enabled &&
-          button.type === "button" &&
-          !button.props.disabled &&
-          String(button.props["aria-disabled"]) !== "true" &&
-          useSidebarHref(button.props);
-        if (!href) return button;
-        const attrs = { ...button.props, href };
-        delete attrs.type;
-        delete attrs.disabled;
-        if (attrs.onClick) attrs.onClick = sidebarClick(attrs.onClick);
-        return el("a", attrs);
-      },
+    wrapComponent(
+      "新建聊天按钮",
+      (s) => s.includes("onStartChat:") && s.includes('"sidebar-new-chat"'),
+      [
+        (s) => s.includes('"data-uniform"') && s.includes("type:"),
+        (fn) => (props) => {
+          const enabled = newTab.use();
+          const button = fn(props);
+          const href =
+            enabled &&
+            button.type === "button" &&
+            !button.props.disabled &&
+            String(button.props["aria-disabled"]) !== "true" &&
+            useSidebarHref(props);
+          if (!href) return button;
+          const attrs = { ...button.props, href };
+          delete attrs.type;
+          delete attrs.disabled;
+          if (attrs.onClick) attrs.onClick = sidebarClick(attrs.onClick);
+          return el("a", attrs);
+        },
+      ],
       { use: usesLinks },
     );
 
@@ -3267,16 +3237,6 @@
         }
       },
       { use: usesLinks },
-    );
-
-    bind(
-      "sidebarRoutes",
-      "侧栏路由模块",
-      (s) =>
-        s.includes('destinationId:"builtin:home"') &&
-        s.includes('destinationId:"builtin:automations"'),
-      (v) => v?.home?.destinationId === "builtin:home",
-      { raw: true, use: usesLinks },
     );
 
     bind(
