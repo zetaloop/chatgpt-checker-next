@@ -71,7 +71,6 @@
 
   const wrappedComponents = new WeakSet();
   let enabledEntries = new Set();
-  let enabledRules = new Set();
   let runtimeRequire = null;
   let environmentState = null;
   let injectionStarted = false;
@@ -154,12 +153,8 @@
 
   const syncEnabledEntries = () => {
     const pages = ALL_PAGES.map((page) => [page, getActiveItems(page)]);
-    const check = (use) => !use || pages.some(([page, items]) => Boolean(use(items, page)));
-    enabledEntries = new Set(entries.filter((e) => check(e.use)));
-    enabledRules = new Set(
-      entries.flatMap((e) =>
-        enabledEntries.has(e) && e.rules ? e.rules.filter((r) => check(r.use)) : [],
-      ),
+    enabledEntries = new Set(
+      entries.filter((e) => !e.use || pages.some(([page, items]) => e.use(items, page))),
     );
   };
 
@@ -329,8 +324,8 @@
   const wrapComponent = (label, predicate, rules, options = {}) => {
     const pairs = typeof rules[0] === "function" ? [rules] : rules;
     const entry = registerEntry({ ...options, label, predicate, rules: [] });
-    for (const [matchComponent, createWrapper, use] of pairs) {
-      entry.rules.push({ matchComponent, createWrapper, use, wrappers: new WeakMap() });
+    for (const [matchComponent, createWrapper] of pairs) {
+      entry.rules.push({ matchComponent, createWrapper, wrappers: new WeakMap() });
     }
     return entry;
   };
@@ -371,9 +366,8 @@
     let source;
     let current = type;
     for (const entry of record.entries) {
-      if (!entry.rules || entry.multi) continue;
+      if (!entry.rules || entry.multi || !isEntryEnabled(entry)) continue;
       for (const rule of entry.rules) {
-        if (!enabledRules.has(rule)) continue;
         source ??= Function.prototype.toString.call(type);
         if (rule.matchComponent(source, type)) {
           let wrapped = rule.wrappers.get(current);
@@ -454,11 +448,8 @@
   const isUserMessage = (s) =>
     s.includes('"user-message"') && /sentAtMs:[\w$]+\.sentAtMs\b/.test(s);
   const isMessageActions = (s) => s.includes("assistantItem:") && s.includes("copyText:");
-  const isTurnView = (s) =>
-    s.includes("favoriteSourceMessageIds:") &&
-    s.includes(".messageIds") &&
-    s.includes("imageItems:");
-  const isMessageModule = (s) => s.includes("getCopyHtml") && s.includes("sourcesAction:");
+  const isTurnView = (s) => s.includes("favoriteSourceMessageIds:") && s.includes(".messageIds");
+  const userMessageModule = (s) => s.includes("copyContentRef:") && isUserMessage(s);
 
   hook(
     "国际化状态模块",
@@ -533,7 +524,7 @@
   );
 
   const turnState = (s) => s.includes('"branch"') && s.includes(".renderedTurns");
-  read(
+  const branchState = read(
     "会话分支状态",
     turnState,
     (exports, source) => {
@@ -673,8 +664,7 @@
           else if (entry.needsRefresh) refresh.push(feature || entry.label);
           else if (((entry.onExports || entry.imports) && !entry.applied) || entry.pendingImports)
             pending.push(prefix + entry.label);
-          else if (entry.rules?.some((rule) => (!rule.use || rule.use(items, page)) && !rule.seen))
-            unseen.push(prefix + entry.label);
+          else if (entry.rules?.some((rule) => !rule.seen)) unseen.push(prefix + entry.label);
         }
         return {
           delivered: true,
@@ -727,7 +717,8 @@
             const changes = entry.imports(source);
             entry.pendingImports = changes.length;
             for (const [ref, descriptor] of changes) {
-              const [id, key] = imported(source, ref, entry.label);
+              const [id, key] = Array.isArray(ref) ? ref : imported(source, ref, entry.label);
+              if (id === undefined) throw new Error("未找到依赖模块");
               const list = imports.get(id) ?? [];
               imports.set(id, list);
               list.push({ key, descriptor, entry });
@@ -756,8 +747,14 @@
             }
             for (const { key, descriptor, entry } of imports.get(id) ?? []) {
               try {
-                if (!Object.hasOwn(ns, key)) throw new Error(`原生导出未找到：${key}`);
-                Object.defineProperty(view, key, descriptor(ns[key]));
+                const keys =
+                  typeof key === "function"
+                    ? findExport(ns, entry.label, matchFunction(key))[0]
+                    : [key];
+                for (const name of keys) {
+                  if (!Object.hasOwn(ns, name)) throw new Error(`原生导出未找到：${name}`);
+                  Object.defineProperty(view, name, descriptor(ns[name]));
+                }
                 if (!--entry.pendingImports && !entry.onExports) entry.applied = true;
                 schedule();
               } catch (error) {
@@ -817,14 +814,10 @@
       };
 
       refreshModuleState = () => {
-        const previous = enabledRules;
+        const previous = enabledEntries;
         syncEnabledEntries();
         for (const [id, record] of registry) {
-          if (
-            record.entries.some((e) =>
-              e.rules?.some((r) => previous.has(r) !== enabledRules.has(r)),
-            )
-          ) {
+          if (record.entries.some((e) => e.rules && previous.has(e) !== isEntryEnabled(e))) {
             record.components = new WeakMap();
           }
           const cached = Object.hasOwn(require.c, id);
@@ -2254,34 +2247,36 @@
     );
 
     wrapComponent(
-      "消息复制入口",
-      (s) => isMessageModule(s) && isUserMessage(s) && isMessageActions(s),
+      "用户消息复制入口",
+      userMessageModule,
       [
-        [
-          isUserMessage,
-          (fn) => (props) =>
-            userCopyCtx.provide(
-              { item: props.item, conversationId: props.conversationId },
-              el(fn, props),
-            ),
-          usesRawCopy,
-        ],
-        [
-          isMessageActions,
-          (fn) => (props) => {
-            const key = `${props.conversationId}:${props.assistantItem?.messageId}`;
-            const getText = props.getCopyText;
-            native.useLayoutEffect(() => {
-              if (!props.assistantItem || !getText) return;
-              mountedCopy.set(key, getText);
-              return () => {
-                if (mountedCopy.get(key) === getText) mountedCopy.delete(key);
-              };
-            }, [key, getText, props.assistantItem]);
-            const result = fn(props);
-            return result && shared.assistantActionsCtx.provide(props, result);
-          },
-        ],
+        isUserMessage,
+        (fn) => (props) =>
+          userCopyCtx.provide(
+            { item: props.item, conversationId: props.conversationId },
+            el(fn, props),
+          ),
+      ],
+      { page: "chat", use: usesRawCopy },
+    );
+    wrapComponent(
+      "助手回复入口",
+      isTurnView,
+      [
+        isMessageActions,
+        (fn) => (props) => {
+          const key = `${props.conversationId}:${props.assistantItem?.messageId}`;
+          const getText = props.getCopyText;
+          native.useLayoutEffect(() => {
+            if (!props.assistantItem || !getText) return;
+            mountedCopy.set(key, getText);
+            return () => {
+              if (mountedCopy.get(key) === getText) mountedCopy.delete(key);
+            };
+          }, [key, getText, props.assistantItem]);
+          const result = fn(props);
+          return result && shared.assistantActionsCtx.provide(props, result);
+        },
       ],
       {
         page: "chat",
@@ -2768,7 +2763,7 @@
     };
     wrapComponent(
       "用户消息时间",
-      (s) => isMessageModule(s) && isUserMessage(s),
+      userMessageModule,
       [
         isUserMessage,
         (fn) => {
@@ -2831,24 +2826,30 @@
       );
     };
 
-    wrap(
-      "轮次操作栏条件模块",
-      (s) => s.includes(".suppressTurnActions") && /"in_progress"!==[\w$]+\.status/.test(s),
-      (s) => s.includes(".suppressTurnActions"),
-      (fn) =>
-        function (turn) {
-          if (fn.call(this, turn)) return true;
-          if (!earlyActions.get() || !turn || turn.suppressTurnActions === true) return false;
-          if (shared.messageInfo.get()) return true;
-          return (turn.items ?? []).some(
-            (item) =>
-              (item?.type === "generated-image" && item.src != null) ||
-              (item?.type === "assistant-message" &&
-                (item.completed === true || Boolean(native.messageText?.(item).trim()))),
-          );
-        },
-      { page: "chat", use: usesEarly },
-    );
+    registerEntry({
+      label: "轮次操作栏条件",
+      predicate: isTurnView,
+      page: "chat",
+      use: usesEarly,
+      imports: () => [
+        [
+          [branchState.id, (s) => s.includes(".suppressTurnActions")],
+          (fn) => ({
+            value(turn) {
+              if (fn.call(this, turn)) return true;
+              if (!earlyActions.get() || !turn || turn.suppressTurnActions === true) return false;
+              if (shared.messageInfo.get()) return true;
+              return (turn.items ?? []).some(
+                (item) =>
+                  (item?.type === "generated-image" && item.src != null) ||
+                  (item?.type === "assistant-message" &&
+                    (item.completed === true || Boolean(native.messageText?.(item).trim()))),
+              );
+            },
+          }),
+        ],
+      ],
+    });
 
     const actionRowProps = (s) =>
       s.includes("getCopyText:") &&
@@ -2868,7 +2869,7 @@
               : "";
           const customCopy = shared.useAssistantCopy(context);
           const showInfo = shared.messageInfo.use() && context;
-          if (!earlyEnabled && !customCopy && !showInfo) return el(fn, props);
+          if (!context || (!earlyEnabled && !customCopy && !showInfo)) return el(fn, props);
           return el(fn, {
             ...props,
             ...(showInfo
@@ -2920,7 +2921,7 @@
 
     wrapComponent(
       "消息操作模块",
-      (s) => isMessageModule(s) && isMessageActions(s) && isTurnView(s),
+      isTurnView,
       [
         [
           isMessageActions,
@@ -2939,6 +2940,7 @@
             if (
               !earlyActions.get() ||
               !result ||
+              props.turn.suppressTurnActions ||
               props.turnActions !== undefined ||
               [result.props.children].flat().some(containsActions)
             ) {
