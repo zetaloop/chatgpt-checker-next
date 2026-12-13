@@ -204,6 +204,11 @@
     return items[0];
   };
 
+  const singleRef = (source, pattern, label) =>
+    single([...new Set(Array.from(source.matchAll(pattern), (m) => m[1]))], label);
+
+  const directCalls = (source) => source.replace(/\(0,([\w$]+\.[\w$]+)\)(?=\()/g, "$1");
+
   const readExports = (exportsObject) => {
     const pairs = [];
     for (const key of Object.keys(exportsObject)) {
@@ -1260,25 +1265,24 @@
       ),
     );
 
-    const threadSettingsRe = /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\("modelSettings"\)/;
     hook(
       "任务模型状态模块",
-      (s) => threadSettingsRe.test(s),
+      (s) => s.includes('("modelSettings"'),
       (exportsObject, source) => {
-        const settings = source.match(threadSettingsRe)[1];
-        const hostRe = new RegExp(
-          `${RegExp.escape(settings)},\\{hostId:[^{}]*?\\(([\\w$.]+),[\\w$]+\\),threadId:`,
-          "g",
+        const settings = singleRef(
+          directCalls(source),
+          /([\w$]+)=[\w$.]+\("modelSettings"[,)]/g,
+          "任务模型设置",
         );
-        const host = single([...source.matchAll(hostRe)], "任务宿主状态")[1];
-        const getters = parseExports(source);
-        native.threadHost = findExportBySymbol(exportsObject, getters, host, "threadHost 原生导出");
+        const host = singleRef(source, /hostId:[\w$]+\(([\w$]+\.[\w$]+),/g, "任务宿主状态");
+        const hostRef = imported(source, host, "任务宿主导入");
         native.threadSettings = findExportBySymbol(
           exportsObject,
-          getters,
+          parseExports(source),
           settings,
           "threadSettings 原生导出",
         );
+        bindModuleRef("threadHost", hostRef);
       },
       { page: "dot", provides: ["threadHost", "threadSettings"] },
     );
@@ -1307,7 +1311,8 @@
       (fn) =>
         observeModel(
           fn,
-          () => native.useValue,
+          () =>
+            native.useValue && native.threadSettings && native.threadHost && native.useThreadModels,
           (props) => {
             const scope = native.useScope(native.routeScope);
             const conversationId = props.conversationId ?? null;
@@ -1891,7 +1896,7 @@
       (...buttons) =>
       (_, source) => {
         for (const [name, match] of buttons) {
-          const ref = single([...new Set(Array.from(source.matchAll(match), (m) => m[1]))], name);
+          const ref = singleRef(source, match, name);
           bindModuleRef(name, imported(source, ref, name));
         }
       };
