@@ -464,8 +464,7 @@
     registerNative,
   );
 
-  const readsScope = (s) =>
-    s.includes(".useMemo)") && s.includes(".chain=") && s.includes(".value=");
+  const readsScope = (s) => s.includes(".chain=") && s.includes(".value=");
   wrap(
     "状态作用域模块",
     readsScope,
@@ -478,7 +477,8 @@
         } else if (
           scope.scope.__scopeBrand === "ComposerScope" &&
           scope.value.kind === "new" &&
-          scope.value.entrypoint === "home"
+          scope.value.entrypoint === "home" &&
+          native.routeScope
         ) {
           const route = scope.getOwnValue(native.routeScope);
           if (
@@ -499,10 +499,11 @@
     ["routeScope", "RouteScope"],
     ["composerScope", "ComposerScope"],
   ]) {
+    const label = JSON.stringify(brand);
     bind(
       name,
       brand,
-      (s) => s.includes(`)("${brand}",`),
+      (s) => s.includes(label),
       (v) => v?.__scopeBrand === brand,
       { raw: true },
     );
@@ -1197,6 +1198,11 @@
       }
     };
 
+    const observeModel = (fn, ready, Observer) =>
+      observeComponent(fn, (props) =>
+        native.useScope && native.routeScope && ready() ? el(Observer, props) : null,
+      );
+
     const modelPicker = (s) =>
       [...s.matchAll(/\{([^{}]*\bonThinkingEffortChange:[^{}]*)\}=[\w$]+/g)].some(([, props]) =>
         ["models:", "selectedModel:", "onModelChange:", "isTppConversation:"].every((p) =>
@@ -1204,50 +1210,54 @@
         ),
       );
     wrap("模型控件模块", modelPicker, modelPicker, (fn) =>
-      observeComponent(fn, (props) => {
-        const scope = native.useScope(native.composerScope);
-        const models = native.useMemo(() => {
-          const catalog = new Map();
-          for (const [slug, m] of Object.entries(props.models?.modelConfigBySlug ?? {})) {
-            catalog.set(slug, {
-              slug,
-              title: m.title ?? slug,
-              thinkingEfforts: (m.thinkingEfforts ?? []).map((e) => e.thinking_effort),
-            });
-          }
-          for (const opt of native.modelOptions(props.models)) {
-            let m = catalog.get(opt.slug);
-            if (!m) {
-              catalog.set(
-                opt.slug,
-                (m = {
-                  slug: opt.slug,
-                  title: opt.modelTitle ?? opt.title ?? opt.slug,
-                  thinkingEfforts: [],
-                }),
-              );
+      observeModel(
+        fn,
+        () => native.composerScope,
+        (props) => {
+          const scope = native.useScope(native.composerScope);
+          const models = native.useMemo(() => {
+            const catalog = new Map();
+            for (const [slug, m] of Object.entries(props.models?.modelConfigBySlug ?? {})) {
+              catalog.set(slug, {
+                slug,
+                title: m.title ?? slug,
+                thinkingEfforts: (m.thinkingEfforts ?? []).map((e) => e.thinking_effort),
+              });
             }
-            if (opt.thinkingEffort != null && !m.thinkingEfforts.includes(opt.thinkingEffort)) {
-              m.thinkingEfforts.push(opt.thinkingEffort);
+            for (const opt of native.modelOptions(props.models)) {
+              let m = catalog.get(opt.slug);
+              if (!m) {
+                catalog.set(
+                  opt.slug,
+                  (m = {
+                    slug: opt.slug,
+                    title: opt.modelTitle ?? opt.title ?? opt.slug,
+                    thinkingEfforts: [],
+                  }),
+                );
+              }
+              if (opt.thinkingEffort != null && !m.thinkingEfforts.includes(opt.thinkingEffort)) {
+                m.thinkingEfforts.push(opt.thinkingEffort);
+              }
             }
-          }
-          return [...catalog.values()];
-        }, [props.models]);
-        useControl(scope, {
-          kind: "chat",
-          active: true,
-          conversationId: props.conversationId,
-          selectedModel: props.selectedModel,
-          isWorkConversation: props.isTppConversation,
-          catalog: props.models,
-          models,
-          loading: Boolean(props.isLoading),
-          sourceError: props.isError ? "模型目录读取失败" : null,
-          onModelChange: props.onModelChange,
-          onThinkingEffortChange: props.onThinkingEffortChange,
-        });
-        return null;
-      }),
+            return [...catalog.values()];
+          }, [props.models]);
+          useControl(scope, {
+            kind: "chat",
+            active: true,
+            conversationId: props.conversationId,
+            selectedModel: props.selectedModel,
+            isWorkConversation: props.isTppConversation,
+            catalog: props.models,
+            models,
+            loading: Boolean(props.isLoading),
+            sourceError: props.isError ? "模型目录读取失败" : null,
+            onModelChange: props.onModelChange,
+            onThinkingEffortChange: props.onThinkingEffortChange,
+          });
+          return null;
+        },
+      ),
     );
 
     const threadSettingsRe = /([\w$]+)=\(0,[\w$]+\.[\w$]+\)\("modelSettings"\)/;
@@ -1295,44 +1305,48 @@
       (s) => s.includes("AeonMessagingRoomView:"),
       "AeonMessagingRoomView",
       (fn) =>
-        observeComponent(fn, (props) => {
-          const scope = native.useScope(native.routeScope);
-          const conversationId = props.conversationId ?? null;
-          const active = props.active && conversationId !== null;
-          const hostId = native.useValue(native.threadHost, conversationId);
-          const key = native.useMemo(
-            () => (active ? { hostId, threadId: conversationId } : null),
-            [active, hostId, conversationId],
-          );
-          const settings = native.useValue(native.threadSettings, key);
-          const model = settings?.model?.trim() || null;
-          const extra = native.useMemo(() => new Set(model ? [model] : []), [model]);
-          const catalog = native.useThreadModels({
-            hostId,
-            enabled: active,
-            additionalAvailableModels: extra,
-          });
-          const models = native.useMemo(
-            () =>
-              (catalog.data?.models ?? []).map((item) => ({
-                slug: item.model,
-                title: item.displayName,
-                thinkingEfforts: item.supportedReasoningEfforts.map((e) => e.reasoningEffort),
-              })),
-            [catalog.data],
-          );
-          useControl(scope, {
-            kind: "dot",
-            active,
-            conversationId,
-            hostId,
-            selectedModel: { slug: model, thinkingEffort: settings?.reasoningEffort },
-            models,
-            loading: catalog.isPending,
-            sourceError: catalog.error ? String(catalog.error) : null,
-          });
-          return null;
-        }),
+        observeModel(
+          fn,
+          () => native.useValue,
+          (props) => {
+            const scope = native.useScope(native.routeScope);
+            const conversationId = props.conversationId ?? null;
+            const active = props.active && conversationId !== null;
+            const hostId = native.useValue(native.threadHost, conversationId);
+            const key = native.useMemo(
+              () => (active ? { hostId, threadId: conversationId } : null),
+              [active, hostId, conversationId],
+            );
+            const settings = native.useValue(native.threadSettings, key);
+            const model = settings?.model?.trim() || null;
+            const extra = native.useMemo(() => new Set(model ? [model] : []), [model]);
+            const catalog = native.useThreadModels({
+              hostId,
+              enabled: active,
+              additionalAvailableModels: extra,
+            });
+            const models = native.useMemo(
+              () =>
+                (catalog.data?.models ?? []).map((item) => ({
+                  slug: item.model,
+                  title: item.displayName,
+                  thinkingEfforts: item.supportedReasoningEfforts.map((e) => e.reasoningEffort),
+                })),
+              [catalog.data],
+            );
+            useControl(scope, {
+              kind: "dot",
+              active,
+              conversationId,
+              hostId,
+              selectedModel: { slug: model, thinkingEffort: settings?.reasoningEffort },
+              models,
+              loading: catalog.isPending,
+              sourceError: catalog.error ? String(catalog.error) : null,
+            });
+            return null;
+          },
+        ),
       { page: "dot" },
     );
 
