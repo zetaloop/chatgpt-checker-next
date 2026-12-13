@@ -2208,32 +2208,39 @@
       { page: "chat", use: usesFormattedCopy },
     );
 
-    hook(
-      "消息数据模块",
-      (s) =>
-        s.includes("is_visually_hidden_from_conversation") && s.includes(".search_model_queries"),
+    const messageData = (s) =>
+      s.includes(".current_node") &&
+      s.includes(".mapping[") &&
+      s.includes(".parts") &&
+      s.includes(".text");
+    bind(
+      "messageContent",
+      "消息正文接口",
+      messageData,
+      (s) => s.includes(".content") && s.includes(".parts") && s.includes(".text"),
+      { page: "chat", use: (items) => items.raw || items.details },
+    );
+    read(
+      "消息分支遍历",
+      messageData,
       (exports, source) => {
-        const walk = single(
-          [
-            ...source.matchAll(
-              /function ([\w$]+)\([\w$]+,[\w$]+\)\{let [\w$]+=\[\],[\w$]+=new Set,[\w$]+=[\w$]+\.current_node/g,
-            ),
-          ],
+        const walk = singleRef(
+          source,
+          /function ([\w$]+)\([^)]*\)\{[^{}]*\.current_node\b/g,
           "会话分支遍历",
-        )[1];
+        );
         bindFunctions(exports, {
-          branchMessages: (s) => new RegExp(`return ${RegExp.escape(walk)}\\([\\w$]+\\)}`).test(s),
-          turnMessages: (s) => s.includes('"user"===') && s.includes(`return ${walk}(`),
-          messageContent: (s) => s.includes(".parts.map(") && s.includes(".text"),
-          searchQueries: (s) => s.includes(".search_model_queries"),
+          branchMessages: (s) => new RegExp(`return ${RegExp.escape(walk)}\\([\\w$]+\\)`).test(s),
+          turnMessages: (s) => s.includes('"user"') && s.includes(`return ${walk}(`),
         });
       },
-      {
-        page: "chat",
-        use: (items) => items.raw || items.details,
-        provides: ["branchMessages", "turnMessages", "messageContent", "searchQueries"],
-      },
+      { page: "chat", use: (items) => items.details, provides: ["branchMessages", "turnMessages"] },
     );
+    const readsSearchQueries = (s) => s.includes(".search_model_queries");
+    bind("searchQueries", "消息搜索词", readsSearchQueries, readsSearchQueries, {
+      page: "chat",
+      use: (items) => items.details,
+    });
 
     bind(
       "renderMessage",
