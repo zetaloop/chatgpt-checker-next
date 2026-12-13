@@ -303,9 +303,11 @@
     );
 
   const bindFunctions = (exports, selectors) => {
+    const functions = {};
     for (const [name, select] of Object.entries(selectors)) {
-      native[name] = findExport(exports, name, matchFunction(select))[1];
+      functions[name] = findExport(exports, name, matchFunction(select))[1];
     }
+    Object.assign(native, functions);
   };
 
   const wrap = (label, predicate, select, createWrapper, options = {}) =>
@@ -1204,15 +1206,13 @@
       );
 
     const modelPicker = (s) =>
-      [...s.matchAll(/\{([^{}]*\bonThinkingEffortChange:[^{}]*)\}=[\w$]+/g)].some(([, props]) =>
-        ["models:", "selectedModel:", "onModelChange:", "isTppConversation:"].every((p) =>
-          props.includes(p),
-        ),
-      );
+      s.includes("onThinkingEffortChange:") &&
+      s.includes("selectedModel:") &&
+      s.includes("onModelChange:");
     wrap("模型控件模块", modelPicker, modelPicker, (fn) =>
       observeModel(
         fn,
-        () => native.composerScope,
+        () => native.composerScope && native.modelOptions && native.resolveModel,
         (props) => {
           const scope = native.useScope(native.composerScope);
           const models = native.useMemo(() => {
@@ -1393,25 +1393,22 @@
       { page: "home", use: (items) => items.model },
     );
 
+    const parsesCatalog = (s) =>
+      s.includes("modelConfigBySlug:") &&
+      s.includes("internalOptions:") &&
+      s.includes("workspaceModelPolicy:");
     hook(
       "模型目录模块",
-      (s) => s.includes("workspace_model_policy") && s.includes("modelConfigBySlug"),
+      parsesCatalog,
       (exports) => {
         bindFunctions(exports, {
-          modelOptions: (s) => /^[^{]*\{return [\w$]+\([\w$]+\)\.flat\(\)\}$/.test(s),
-          resolveModel: (s, fn) =>
-            fn.length === 2 &&
-            s.includes("defaultThinkingEffortByModelSlug") &&
-            s.includes(".isAvailable") &&
-            s.includes("versionId:"),
+          modelOptions: (s) => /return [^;{}]+\.flat\(\)/.test(s),
+          resolveModel: (s) => s.includes("option:") && s.includes("versionId:"),
         });
         wrapExport(
           exports,
           "目录解析",
-          (s) =>
-            s.includes("modelConfigBySlug:") &&
-            s.includes("internalOptions:") &&
-            s.includes("workspaceModelPolicy:"),
+          parsesCatalog,
           (fn) =>
             function (...args) {
               return extendModels(fn.apply(this, args));
