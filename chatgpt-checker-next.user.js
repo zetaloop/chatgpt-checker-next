@@ -2285,8 +2285,7 @@
     );
 
     const isUserCopyButton = (s) =>
-      s.includes('surface:"user_message"') &&
-      /\(0,[\w$]+\.[\w$]+\)\([\w$]+,[\w$]+\)\.then\(/.test(s);
+      s.includes('surface:"user_message"') && s.includes("copyContentRef:");
     wrapComponent(
       "用户消息复制按钮",
       isUserCopyButton,
