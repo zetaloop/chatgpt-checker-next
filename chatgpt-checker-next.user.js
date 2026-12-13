@@ -293,8 +293,11 @@
   const hook = (label, predicate, onExports, options = {}) =>
     registerEntry({ ...options, label, predicate, onExports });
 
+  const read = (label, predicate, onExports, options) =>
+    hook(label, predicate, onExports, { ...options, readOnly: true });
+
   const bind = (name, label, predicate, select, options = {}) =>
-    hook(
+    read(
       label,
       predicate,
       (exportsObject) => {
@@ -529,38 +532,51 @@
     },
   );
 
-  const isTurnsRender = (s) =>
-    s.includes("context_truncation_continuation:") && s.includes("getRenderTelemetry:");
-  hook(
-    "会话内容模块",
-    (s) => isTurnsRender(s) && s.includes("isStreaming:(0,"),
-    (exportsObject, source) => {
-      const [, render] = findExport(exportsObject, "会话内容接口", matchFunction(isTurnsRender));
-      native.turns = render;
-      const fnSource = render.toString();
-      const fieldPattern = (field) => {
-        const v = single([...fnSource.matchAll(new RegExp(`${field}:([\\w$]+)`, "g"))], field)[1];
-        return new RegExp(`(?<![\\w$.])${RegExp.escape(v)}=[\\w$]+\\(([\\w$]+\\.[\\w$]+),`, "g");
-      };
-      for (const [name, pattern] of [
-        ["currentNode", fieldPattern("current_node")],
-        ["mapping", fieldPattern("mapping")],
-        ["status", /isStreaming:\(0,[\w$.]+\)\([\w$]+\(([\w$]+\.[\w$]+),[\w$]+\)\)/g],
-      ]) {
-        bindModuleRef(
-          name,
-          imported(source, single([...fnSource.matchAll(pattern)], name)[1], name),
-        );
-      }
+  const turnState = (s) => s.includes('"branch"') && s.includes(".renderedTurns");
+  read(
+    "会话分支状态",
+    turnState,
+    (exports, source) => {
+      const branch = singleRef(source, /([\w$]+)=[\w$]+\("branch"[,)]/g, "完整分支");
+      native.turns = findExportBySymbol(exports, parseExports(source), branch, "完整分支导出");
     },
-    {
-      page: "chat",
-      use: (items) => items.copy || items.raw || items.details || items.info || items.approval,
-      provides: ["turns", "currentNode", "mapping", "status"],
-    },
+    { page: "chat", use: (items) => !items.details && items.copy, provides: ["turns"] },
   );
 
-  hook(
+  for (const [name, field, use] of [
+    ["currentNode", "current_node", (items) => items.details && items.copy],
+    ["mapping", "mapping", (items) => items.raw || items.details || items.info],
+  ]) {
+    read(
+      `会话状态 ${field}`,
+      turnState,
+      (_, source) => {
+        const value = singleRef(source, new RegExp(`${field}:([\\w$]+)`, "g"), field);
+        const selector = new RegExp(
+          `(?<![\\w$.])${RegExp.escape(value)}=[\\w$]+\\(([\\w$]+\\.[\\w$]+),`,
+          "g",
+        );
+        bindModuleRef(name, imported(source, singleRef(source, selector, field), field));
+      },
+      { page: "chat", use, provides: [name] },
+    );
+  }
+
+  read(
+    "会话响应状态",
+    turnState,
+    (_, source) => {
+      const status = singleRef(
+        directCalls(source),
+        /isStreaming:[\w$.]+\([\w$]+\(([\w$]+\.[\w$]+),/g,
+        "响应状态",
+      );
+      bindModuleRef("status", imported(source, status, "响应状态导入"));
+    },
+    { page: "chat", use: (items) => items.approval, provides: ["status"] },
+  );
+
+  read(
     "会话标识模块",
     (s) => s.includes("serverConversationIds:") && s.includes('"missing_last_completion"'),
     (exportsObject, source) => {
@@ -693,6 +709,16 @@
         schedule();
       };
 
+      const applyExports = (entry, exports, source) => {
+        if (!entry.onExports || entry.error) return;
+        try {
+          entry.onExports(exports, source);
+          entry.applied = true;
+        } catch (error) {
+          failed(entry, error);
+        }
+      };
+
       const createRecordRequire = (record, active, source) => {
         const imports = new Map();
         for (const entry of active) {
@@ -760,15 +786,7 @@
                 defineGetter(module.exports, key, () => resolveRecordComponent(record, val));
             }
           }
-          for (const entry of active) {
-            if (!entry.onExports || entry.error) continue;
-            try {
-              entry.onExports(module.exports, source);
-              entry.applied = true;
-            } catch (error) {
-              failed(entry, error);
-            }
-          }
+          for (const entry of active) applyExports(entry, module.exports, source);
           schedule();
           return result;
         };
@@ -819,6 +837,8 @@
               continue;
             }
             enabled = true;
+            if (cached && entry.readOnly && !entry.applied)
+              applyExports(entry, require.c[id].exports, record.factory.toString());
             entry.needsRefresh = cached && (entry.rules ? !record.componentHooks : !entry.applied);
           }
           if (!cached) rawModules[id] = enabled ? wrapFactory(record) : record.factory;
@@ -1265,7 +1285,7 @@
       ),
     );
 
-    hook(
+    read(
       "任务模型状态模块",
       (s) => s.includes('("modelSettings"'),
       (exportsObject, source) => {
@@ -1739,7 +1759,7 @@
       const scope = shared.appScope;
       if (!conv) throw new Error("当前会话尚未载入");
       if (!scope && (includeDetails || !conv.turns)) throw new Error("当前会话状态尚未载入");
-      if (!includeDetails) return conv.turns ?? native.turns(scope.get, conv.id);
+      if (!includeDetails) return conv.turns ?? scope.get(native.turns, conv.id);
       const mapping = scope.get(native.mapping, conv.id);
       const currentNode = scope.get(native.currentNode, conv.id);
       const turns = [];
