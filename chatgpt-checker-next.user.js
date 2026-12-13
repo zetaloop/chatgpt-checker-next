@@ -2082,40 +2082,33 @@
       page: "chat",
       use: (items) => items.early || usesFormattedCopy(items),
     });
-    hook(
+    read(
       "消息引用解析模块",
       copyFactory,
       (_, source) => {
-        const parse = single(
-          [
-            ...source.matchAll(
-              /\(0,([\w$.]+)\)\([\w$]+\.content,\{extensions:\[\(0,([\w$.]+)\)\(\)\],mdastExtensions:\[\(0,([\w$.]+)\)\(\)\]\}\)/g,
-            ),
-          ],
-          "原生 Markdown 解析",
-        );
-        const resolve = single(
-          [...source.matchAll(/\(0,([\w$.]+)\)\([\w$]+\.attributes,[\w$]+\.contentReferences\)/g)],
-          "原生引用解析",
-        )[1];
-        const tokens = single(
-          [...source.matchAll(/\(0,([\w$.]+)\)\([\w$]+,[\w$]+\.content,[\w$]+,[\w$]+\)/g)],
-          "原生引用节点",
-        )[1];
-        const get = (ref, label) => {
-          const [moduleId, key] = imported(source, ref, label);
+        const calls = directCalls(source);
+        const get = (pattern, label) => {
+          const [moduleId, key] = imported(source, singleRef(calls, pattern, label), label);
           return runtimeRequire(moduleId)[key];
         };
-        const parseMarkdown = get(parse[1], "Markdown parser");
-        const directiveSyntax = get(parse[2], "Directive syntax");
-        const directiveMdast = get(parse[3], "Directive mdast");
-        native.referenceTokens = get(tokens, "Reference nodes");
-        native.resolveReference = get(resolve, "Reference resolver");
-        native.parseMarkdown = (content) =>
-          parseMarkdown(content, {
-            extensions: [directiveSyntax()],
-            mdastExtensions: [directiveMdast()],
-          });
+        const parse = get(
+          /([\w$]+\.[\w$]+)\([\w$]+\.content,\{[^{}]*mdastExtensions:/g,
+          "Markdown 解析",
+        );
+        const syntax = get(/\bextensions:\[([\w$]+\.[\w$]+)\(\)/g, "指令语法");
+        const mdast = get(/\bmdastExtensions:\[([\w$]+\.[\w$]+)\(\)/g, "指令节点");
+        Object.assign(native, {
+          referenceTokens: get(
+            /([\w$]+\.[\w$]+)\([\w$]+,[\w$]+\.content,[\w$]+,[\w$]+\)/g,
+            "引用节点",
+          ),
+          resolveReference: get(
+            /([\w$]+\.[\w$]+)\([\w$]+\.attributes,[\w$]+\.contentReferences\)/g,
+            "引用解析",
+          ),
+          parseMarkdown: (content) =>
+            parse(content, { extensions: [syntax()], mdastExtensions: [mdast()] }),
+        });
       },
       {
         page: "chat",
@@ -2124,36 +2117,19 @@
       },
     );
 
-    hook(
+    read(
       "内容引用模块",
       (s) => s.includes('"chatgpt-content-reference"') && s.includes("content_references_by_file:"),
-      (exports) => {
-        native.referenceSources = findExport(
-          exports,
-          "引用来源",
-          matchFunction((s) => s.includes(".fallback_items") && s.includes(".sources")),
-        )[1];
-        native.referenceText = findExport(
-          exports,
-          "引用标题",
-          matchFunction(
-            (s) =>
-              s.includes(".alt") &&
-              s.includes(".prompt_text") &&
-              s.indexOf(".alt") < s.indexOf(".title"),
-          ),
-        )[1];
-        native.referenceUrl = findExport(
-          exports,
-          "引用地址",
-          matchFunction((s) => s.includes(".cloud_doc_url") && s.includes(".source_url")),
-        )[1];
-        native.markerText = findExport(
-          exports,
-          "引用标记文本",
-          matchFunction((s) => s.includes(".payload.length")),
-        )[1];
-      },
+      (exports) =>
+        bindFunctions(exports, {
+          referenceSources: (s) => s.includes(".fallback_items") && s.includes(".sources"),
+          referenceText: (s) =>
+            s.includes('"prompt_text"') &&
+            s.includes('"alt"') &&
+            s.indexOf('"alt"') < s.indexOf('"title"'),
+          referenceUrl: (s) => s.includes('"cloud_doc_url"') && s.includes('"source_url"'),
+          markerText: (s) => s.includes(".payload.length"),
+        }),
       {
         page: "chat",
         use: usesFormattedCopy,
@@ -2161,34 +2137,28 @@
       },
     );
 
-    hook(
+    bind(
+      "fallbackMarkdown",
       "富文本消息模块",
       (s) => s.includes("fallbackMarkdownVersion:"),
-      (exports) => {
-        native.fallbackMarkdown = findExport(
-          exports,
-          "富文本 Markdown",
-          matchFunction((s) => s.includes(".data?.model_dil_v2.fallbackMarkdown")),
-        )[1];
-      },
-      { page: "chat", use: usesFormattedCopy, provides: ["fallbackMarkdown"] },
+      (s) => s.includes(".model_dil_v2.fallbackMarkdown"),
+      { page: "chat", use: usesFormattedCopy },
     );
 
-    hook(
+    const serializesLink = (s) =>
+      s.includes('type:"link"') && s.includes('type:"text"') && s.includes("resourceLink:");
+    read(
       "Markdown 序列化模块",
-      (s) => s.includes("resourceLink:!0") && /\(0,[\w$.]+\)\(\{type:"link"/.test(s),
+      serializesLink,
       (exports, source) => {
-        native.markdownLink = findExport(
-          exports,
-          "Markdown 链接序列化",
-          matchFunction((s) => s.includes("resourceLink:!0") && s.includes('type:"link"')),
-        )[1];
-        const serializer = single(
-          [...native.markdownLink.toString().matchAll(/\(0,([\w$.]+)\)\(\{type:"link"/g)],
+        const [, link] = findExport(exports, "Markdown 链接序列化", matchFunction(serializesLink));
+        const serializer = singleRef(
+          directCalls(link.toString()),
+          /([\w$]+\.[\w$]+)\(\{[^{}]*\btype:"link"/g,
           "Markdown 序列化函数",
-        )[1];
-        const [moduleId, key] = imported(source, serializer, "Markdown 序列化模块");
-        native.markdown = runtimeRequire(moduleId)[key];
+        );
+        bindModuleRef("markdown", imported(source, serializer, "Markdown 序列化模块"));
+        native.markdownLink = link;
       },
       { page: "chat", use: usesFormattedCopy, provides: ["markdown", "markdownLink"] },
     );
