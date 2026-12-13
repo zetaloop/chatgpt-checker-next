@@ -2348,9 +2348,12 @@
     });
 
     const editorThreshold = /Math\.max\([^)]+\)>=([\w$.]+)&&[\w$]+\.emit\("pasted-text",/g;
-    const observer =
-      /\(0,([\w$.]+)\)\([\w$]+,([\w$]+=>\(0,[\w$.]+\)\([\w$]+,[\w$]+\.view\.state\.doc\.content\.size\)),"document"\)/g;
     const usesAttachments = (items) => pasteMode !== "text" && items.paste;
+    const settings = registerEntry({
+      label: "粘贴设置接口",
+      predicate: (s) => s.includes(".useStatsigClient") && s.includes(".client"),
+      use: usesAttachments,
+    });
 
     registerEntry({
       label: "粘贴附件处理模块",
@@ -2360,23 +2363,16 @@
         s.includes(".view.state.doc.content.size"),
       use: usesAttachments,
       imports(source) {
-        const [, observe, select] = single([...source.matchAll(observer)], "编辑器长度订阅");
-        const [, threshold] = single(
-          [...source.matchAll(/\.get\("paste-threshold",([\w$.]+)\)/g)],
-          "附件阈值",
+        const calls = directCalls(source);
+        const observe = singleRef(
+          calls,
+          /([\w$]+\.[\w$]+)\([\w$]+,[\w$]+=>[\w$.]+\([\w$]+,[\w$]+\.view\.state\.doc\.content\.size\),"document"\)/g,
+          "编辑器长度订阅",
         );
-        const at = source.indexOf('"paste-file-support"');
-        const setup = source.slice(source.lastIndexOf("uploadReadiness:", at), at);
-        const [, client] = single(
-          [...setup.matchAll(/=\(0,([\w$.]+)\)\(\),\{authMethod:/g)],
-          "粘贴设置",
-        );
-        const [, restore] = single(
-          [
-            ...source.matchAll(
-              /pastedText:\{[^;]*?text:\(0,([\w$.]+)\)\([\w$]+\.length\)\?[\w$]+:void 0/g,
-            ),
-          ],
+        const threshold = singleRef(source, /\.get\("paste-threshold",([\w$.]+)\)/g, "附件阈值");
+        const restore = singleRef(
+          calls,
+          /pastedText:\{[^;]*?text:([\w$.]+)\(([\w$]+)\.length\)\?\2:void 0/g,
           "粘贴回填",
         );
         let minimum;
@@ -2386,7 +2382,12 @@
             observe,
             (fn) => ({
               value(controller, read, ...args) {
-                if (controller && read.toString() === select) limits.set(controller.view, read);
+                if (
+                  controller &&
+                  args[0] === "document" &&
+                  read.toString().includes(".view.state.doc.content.size")
+                )
+                  limits.set(controller.view, read);
                 return fn(controller, read, ...args);
               },
             }),
@@ -2400,7 +2401,7 @@
           ],
           [restore, (fn) => ({ value: (len) => fn(attaching ? Math.max(minimum, len) : len) })],
           [
-            client,
+            [settings.id, (s) => s.includes(".client")],
             (useClient) => ({
               value(...args) {
                 const raw = useClient(...args);
