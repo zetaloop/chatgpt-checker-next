@@ -842,11 +842,13 @@
 
       const multiError = (entry) => `${entry.label}挂接失败：Error: ${entry.label}匹配到多个模块`;
 
+      const predicates = [...new Set(entries.map((entry) => entry.predicate))];
       const discover = (id, factory) => {
         if (registry.get(id)?.factory === factory) return rawModules[id];
         const source = factory.toString();
-        const matched = entries.filter((e) => e.predicate(source));
-        if (!matched.length) return factory;
+        const matches = predicates.filter((predicate) => predicate(source));
+        if (!matches.length) return factory;
+        const matched = entries.filter((entry) => matches.includes(entry.predicate));
         const record = { factory, entries: matched, components: new WeakMap(), schedule };
         registry.set(id, record);
         let needsIntercept = false;
