@@ -640,6 +640,8 @@
         }
       };
 
+      const needsBinding = (entry) => entry.onExports || entry.imports || entry.lazy;
+      const needsFactory = (entry) => entry.rules || needsBinding(entry);
       const inspect = () => {
         const ids =
           router?.state.matches.map(({ route }) => route.id) ??
@@ -673,10 +675,7 @@
           else if (entry.needsRefresh) refresh.push(feature || entry.label);
           else if (entry.loadError)
             pending.push(`${entry.label}（路由资源加载失败：${entry.loadError}）`);
-          else if (
-            ((entry.onExports || entry.imports || entry.lazy) && !entry.applied) ||
-            entry.pendingImports
-          )
+          else if ((needsBinding(entry) && !entry.applied) || entry.pendingImports)
             pending.push(prefix + entry.label);
           else if (entry.rules?.some((rule) => !rule.seen)) unseen.push(prefix + entry.label);
         }
@@ -707,7 +706,6 @@
         renderInjectionStatus();
       }
 
-      const needsFactory = (entry) => entry.onExports || entry.rules || entry.imports || entry.lazy;
       const failed = (entry, error) => {
         entry.error = `${entry.label}挂接失败：${error}`;
         schedule();
@@ -854,7 +852,8 @@
         let needsIntercept = false;
         for (const entry of matched) {
           if (entry.id === undefined) entry.id = id;
-          else if (entry.id !== id) {
+          // JSX 调用方可以有多个，组件包装按实际函数复用。
+          else if (entry.id !== id && (!entry.rules || needsBinding(entry))) {
             entry.multi = true;
             if (isEntryEnabled(entry)) entry.error = multiError(entry);
           }
@@ -868,6 +867,7 @@
       refreshModuleState = () => {
         const previous = enabledEntries;
         syncEnabledEntries();
+        for (const entry of entries) entry.needsRefresh = false;
         for (const [id, record] of registry) {
           if (record.entries.some((e) => e.rules && previous.has(e) !== isEntryEnabled(e))) {
             record.components = new WeakMap();
@@ -877,14 +877,11 @@
           for (const entry of record.entries) {
             const active = isEntryEnabled(entry) && needsFactory(entry);
             if (active && entry.multi) entry.error = multiError(entry);
-            if (!active || entry.multi) {
-              entry.needsRefresh = false;
-              continue;
-            }
+            if (!active || entry.multi) continue;
             enabled = true;
             if (cached && entry.readOnly && !entry.applied)
               applyExports(entry, require.c[id].exports, record.factory.toString());
-            entry.needsRefresh =
+            entry.needsRefresh ||=
               cached && !entry.lazy && (entry.rules ? !record.componentHooks : !entry.applied);
           }
           if (!cached) rawModules[id] = enabled ? wrapFactory(record) : record.factory;
@@ -3154,61 +3151,65 @@
       }
     };
 
-    const navItem = (s) =>
-      s.includes('"data-sidebar-destination":') && s.includes('"data-sidebar-cycle-item":');
-    wrap(
-      "侧栏导航组件模块",
-      navItem,
-      navItem,
-      (fn) => (props) => {
-        const to =
-          newTab.use() &&
-          props.to == null &&
-          !props.disabled &&
-          props.interactive !== false &&
-          String(props["aria-disabled"]) !== "true" &&
-          useSidebarHref(props);
-        return el(
-          fn,
-          to
-            ? { ...props, to, onClick: props.onClick ? sidebarClick(props.onClick) : undefined }
-            : props,
-        );
-      },
-      { use: usesLinks },
-    );
-
-    wrap(
-      "侧栏行组件模块",
-      (s) => s.includes("hasNavigationLink:") && s.includes("data-sidebar-cycle-item"),
-      (s) => s.includes("hasNavigationLink:"),
-      (fn) => (props) => {
-        const href =
-          newTab.use() && !props.hasNavigationLink && !props.isDisabled && useSidebarHref(props);
-        if (!href) return el(fn, props);
-        const [content, ...actions] = Array.isArray(props.children)
-          ? props.children
-          : [props.children];
-        return el(
-          fn,
-          { ...props, hasNavigationLink: true },
-          el(
-            "a",
-            {
-              href,
-              draggable: false,
-              "data-interactive-row-link": true,
-              "aria-label": props["aria-label"],
-              "aria-labelledby": props["aria-labelledby"],
-              "aria-current": props.isActive ? "page" : undefined,
-              className:
-                "flex min-w-0 flex-1 before:pointer-events-auto before:absolute before:inset-0 before:-z-10 before:rounded-[inherit] focus-visible:before:outline focus-visible:before:outline-2 focus-visible:before:outline-offset-[-2px] focus-visible:before:outline-ring",
-            },
-            content,
-          ),
-          ...actions,
-        );
-      },
+    wrapComponent(
+      "侧栏导航项",
+      (s) => s.includes('"data-sidebar-destination":'),
+      [
+        [
+          (s) =>
+            s.includes("destinationId:") &&
+            s.includes('"data-sidebar-destination":') &&
+            /\.to\b/.test(s),
+          (fn) => (props) => {
+            const to =
+              newTab.use() &&
+              props.to == null &&
+              !props.disabled &&
+              props.interactive !== false &&
+              String(props["aria-disabled"]) !== "true" &&
+              useSidebarHref(props);
+            return el(
+              fn,
+              to
+                ? { ...props, to, onClick: props.onClick ? sidebarClick(props.onClick) : undefined }
+                : props,
+            );
+          },
+        ],
+        [
+          (s) => s.includes("hasNavigationLink:") && s.includes("onPress:"),
+          (fn) => (props) => {
+            const href =
+              newTab.use() &&
+              !props.hasNavigationLink &&
+              !props.isDisabled &&
+              useSidebarHref(props);
+            if (!href) return el(fn, props);
+            const [content, ...actions] = Array.isArray(props.children)
+              ? props.children
+              : [props.children];
+            return el(
+              fn,
+              { ...props, hasNavigationLink: true },
+              el(
+                "a",
+                {
+                  href,
+                  draggable: false,
+                  "data-interactive-row-link": true,
+                  "aria-label": props["aria-label"],
+                  "aria-labelledby": props["aria-labelledby"],
+                  "aria-current": props.isActive ? "page" : undefined,
+                  className:
+                    "flex min-w-0 flex-1 before:pointer-events-auto before:absolute before:inset-0 before:-z-10 before:rounded-[inherit] focus-visible:before:outline focus-visible:before:outline-2 focus-visible:before:outline-offset-[-2px] focus-visible:before:outline-ring",
+                },
+                content,
+              ),
+              ...actions,
+            );
+          },
+        ],
+      ],
       { use: usesLinks },
     );
 
