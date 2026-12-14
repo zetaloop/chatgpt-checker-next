@@ -136,7 +136,12 @@
       signal,
       get: signal.get,
       set,
-      use: () => native.useSyncExternalStore(signal.subscribe, signal.get, signal.get),
+      use: () =>
+        native.useSyncExternalStore(
+          signal.subscribe,
+          signal.get,
+          spec.getServerSnapshot ?? signal.get,
+        ),
     };
   }
 
@@ -3001,6 +3006,7 @@
       label: "中键打开链接",
       key: "checker-next-chatgpt-new-tab",
       defaultValue: true,
+      getServerSnapshot: () => false,
       tooltip: "让侧栏和菜单支持中键和Ctrl单击。",
       itemKey: "links",
       activeLabel: "中键打开链接",
