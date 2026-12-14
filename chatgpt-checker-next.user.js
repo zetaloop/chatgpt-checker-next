@@ -458,7 +458,13 @@
     "国际化状态模块",
     (s) => s.includes('locale:"en",messages:{}') && !s.includes(".formatMessage"),
     (exportsObject) =>
-      registerNative({ intl: findExport(exportsObject, "国际化状态接口", (v) => v != null)[1] }),
+      registerNative({
+        intl: findExport(
+          exportsObject,
+          "国际化状态接口",
+          (v) => v?.scope?.__scopeBrand === "AppScope",
+        )[1],
+      }),
     { provides: ["intl"] },
   );
 
@@ -1436,21 +1442,20 @@
       );
     });
 
-    wrap(
-      "会话查询模块",
-      (s) =>
-        s.includes('queryKey:["chatgpt-conversation",') &&
-        s.includes('queryKey:["chatgpt-shared-conversation",'),
-      (s) => s.includes('queryKey:["chatgpt-conversation",'),
-      (fn) =>
-        function (...args) {
-          const query = fn.apply(this, args);
-          return {
-            ...query,
-            queryFn: async (...qArgs) => applyOrigin(await query.queryFn(...qArgs)),
-          };
-        },
-    );
+    registerEntry({
+      label: "会话查询模块",
+      predicate: (s) =>
+        s.includes("chatGptConversationQueryById$:") && s.includes('"chatgpt-conversation"'),
+      imports(source) {
+        // 页面和响应式查询共用历史加载函数，后者直接调用模块内的查询工厂。
+        const load = singleRef(
+          directCalls(source),
+          /([\w$]+\.[\w$]+)\([^(){};]*\{[^{}]*\binitialResponse:/g,
+          "会话历史加载",
+        );
+        return [[load, (fn) => ({ value: (...args) => fn(...args).then(applyOrigin) })]];
+      },
+    });
 
     bind(
       "setHome",
@@ -2131,8 +2136,8 @@
     });
 
     const copyFactory = (s) =>
-      s.includes('getAttribute("data-chatgpt-copy-reference")') && s.includes("mdastExtensions:");
-    bind("messageText", "消息复制模块", copyFactory, (s) => s.includes('.content,"reply",'), {
+      s.includes("data-chatgpt-copy-reference") && s.includes("mdastExtensions:");
+    bind("messageText", "消息复制模块", copyFactory, (s) => s.includes('"reply"'), {
       page: "chat",
       use: (items) => items.early || usesFormattedCopy(items),
     });
