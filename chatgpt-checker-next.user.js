@@ -3056,8 +3056,27 @@
       { use: usesLinks, provides: ["sidebarPaths"] },
     );
 
+    read(
+      "侧栏导航目标",
+      (s) => s.includes("destinations:") && s.includes("browserHref:"),
+      (_, source) => {
+        native.destinationHref = (item) => {
+          const handler = item.onSelect?.toString();
+          if (!handler) return;
+          const call = handler.match(
+            /(?<![\w$.])[\w$]+\((?:"(\/[^"\\]*)"|([\w$]+\.[\w$.]+)|`\$\{([\w$.]+)\}([^`$]*)`)(?=\)|,\{state:)/,
+          );
+          if (!call) return;
+          if (call[1]) return call[1];
+          if (!source.includes(handler)) return;
+          const base = valueOf(source, call[2] ?? call[3]);
+          if (typeof base === "string" && base.startsWith("/")) return base + (call[4] ?? "");
+        };
+      },
+      { use: usesLinks, provides: ["destinationHref"] },
+    );
     const navigationTargets = (s) =>
-      s.includes("availableDestinations:") && s.includes("browserHref:");
+      s.includes("availableDestinations:") && s.includes(".SidebarNavigationDestinationsContext,");
     let sidebarContext;
     const withHref = (item) => {
       if (item.disabled || item.browserHref != null) return item;
@@ -3100,30 +3119,7 @@
           );
         },
       ],
-      {
-        use: usesLinks,
-        onExports(_, source) {
-          const aliases = new Set(
-            Array.from(source.matchAll(/(?<![\w$.])([\w$]+)\("\/[^"\\]*"[,)]/g), (m) =>
-              RegExp.escape(m[1]),
-            ),
-          );
-          if (!aliases.size) throw new Error("侧栏导航接口未找到");
-          const call = new RegExp(
-            `(?<![\\w$.])(?:${[...aliases].join("|")})` +
-              '\\((?:"(/[^"\\\\]*)"|([\\w$]+(?:\\.[\\w$]+)+)|`\\$\\{([\\w$.]+)\\}([^`$]*)`)(?=[,)])',
-          );
-          native.destinationHref = (item) => {
-            const handler = item.onSelect?.toString();
-            if (!handler || !source.includes(handler)) return;
-            const m = call.exec(handler);
-            if (!m) return;
-            if (m[1]) return m[1];
-            const base = valueOf(source, m[2] ?? m[3]);
-            if (typeof base === "string" && base.startsWith("/")) return base + (m[4] ?? "");
-          };
-        },
-      },
+      { use: usesLinks },
     );
 
     const useSidebarHref = (props) => {
