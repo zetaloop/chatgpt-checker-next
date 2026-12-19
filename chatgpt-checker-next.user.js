@@ -2843,17 +2843,16 @@
     });
     const usesEarly = (items) => items.early;
 
-    const earlyCopyText = (item, isImage) => {
-      if (!earlyActions.get() || !item || item.completed || isImage || !native.messageText) {
-        return "";
-      }
+    const earlyCopyText = (item) => {
+      if (!item || item.completed || !native.messageText) return "";
       const text = native.messageText(item);
       return text.trim() ? text : "";
     };
 
     const renderStandaloneEarlyRow = (context) => {
       if (!earlyActions.get() || !native.actionRow) return null;
-      if (!shared.messageInfo.get() && !earlyCopyText(context.assistantItem, false)) return null;
+      const copyText = earlyCopyText(context.assistantItem);
+      if (!shared.messageInfo.get() && !copyText) return null;
       return shared.assistantActionsCtx.provide(
         context,
         el(native.actionRow, {
@@ -2862,6 +2861,9 @@
           tooltipSide: "bottom",
           alwaysShowActions: true,
           sentAtMs: context.assistantItem?.sentAtMs,
+          copyText,
+          getCopyText: context.getCopyText,
+          getCopyHtml: context.getCopyHtml,
         }),
       );
     };
@@ -2903,9 +2905,10 @@
         const wrapped = (props) => {
           const earlyEnabled = earlyActions.use();
           const context = shared.assistantActionsCtx.use();
+          // 原站仅向文字操作栏传递 onCopyText，图片操作栏有独立的复制行为。
           const earlyText =
-            earlyEnabled && !props.canCopy
-              ? earlyCopyText(context?.assistantItem, props.isImage)
+            earlyEnabled && props.onCopyText && !props.copyText
+              ? earlyCopyText(context?.assistantItem)
               : "";
           const customCopy = shared.useAssistantCopy(context);
           const showInfo = shared.messageInfo.use() && context;
@@ -2927,7 +2930,6 @@
                 }
               : {}),
             alwaysShowActions: props.alwaysShowActions || earlyEnabled,
-            canCopy: props.canCopy || Boolean(earlyText),
             ...(customCopy
               ? {
                   copyText: props.copyText || earlyText,
