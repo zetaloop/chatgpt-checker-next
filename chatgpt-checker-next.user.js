@@ -551,24 +551,24 @@
     { page: "chat", use: (items) => !items.details && items.copy, provides: ["turns"] },
   );
 
-  for (const [name, field, use] of [
-    ["currentNode", "current_node", (items) => items.details && items.copy],
-    ["mapping", "mapping", (items) => items.raw || items.details || items.info],
-  ]) {
-    read(
-      `会话状态 ${field}`,
-      turnState,
-      (_, source) => {
-        const value = singleRef(source, new RegExp(`${field}:([\\w$]+)`, "g"), field);
-        const selector = new RegExp(
-          `(?<![\\w$.])${RegExp.escape(value)}=[\\w$]+\\(([\\w$]+\\.[\\w$]+),`,
-          "g",
-        );
-        bindModuleRef(name, imported(source, singleRef(source, selector, field), field));
-      },
-      { page: "chat", use, provides: [name] },
-    );
-  }
+  read(
+    "会话消息状态",
+    (s) => s.includes("current_node:") && s.includes("messages:") && s.includes(".messages()"),
+    (exports, source) => {
+      const state = singleRef(source, /\(([\w$]+),[\w$]+\)\??\.messages\(\)/g, "会话消息状态");
+      native.messages = findExportBySymbol(
+        exports,
+        parseExports(source),
+        state,
+        "会话消息状态导出",
+      );
+    },
+    {
+      page: "chat",
+      use: (items) => items.raw || items.details || items.info,
+      provides: ["messages"],
+    },
+  );
 
   read(
     "会话响应状态",
@@ -1780,7 +1780,7 @@
         return rendered ? formatMessageMarkdown({ ...rendered, content: rendered.markdown }) : "";
       }
       if (copyRaw.get() && (item.type === "user-message" || item.type === "assistant-message")) {
-        const mapping = shared.appScope?.get(native.mapping, conversationId);
+        const mapping = shared.appScope?.get(native.messages, conversationId)?.mapping;
         return (item.sourceMessageIds ?? [item.messageId])
           .map((id) => {
             const message = mapping?.[id]?.message;
@@ -1829,12 +1829,9 @@
       if (!conv) throw new Error("当前会话尚未载入");
       if (!scope && (includeDetails || !conv.turns)) throw new Error("当前会话状态尚未载入");
       if (!includeDetails) return conv.turns ?? scope.get(native.turns, conv.id);
-      const mapping = scope.get(native.mapping, conv.id);
-      const currentNode = scope.get(native.currentNode, conv.id);
+      const branch = scope.get(native.messages, conv.id);
       const turns = [];
-      for (const msg of mapping
-        ? native.branchMessages({ mapping, current_node: currentNode })
-        : []) {
+      for (const msg of branch?.messages() ?? []) {
         const { role } = msg.author;
         if (!["user", "assistant", "tool"].includes(role)) continue;
         if (role === "user" || !turns.length) turns.push({ turn: { items: [] } });
@@ -1852,7 +1849,7 @@
       try {
         if (!assistantItem || !copyDetails.get())
           return getMessageText(item ?? assistantItem, conversationId);
-        const mapping = shared.appScope.get(native.mapping, conversationId);
+        const mapping = shared.appScope.get(native.messages, conversationId)?.mapping;
         const id =
           favoriteSourceMessageIds?.findLast((itemId) => mapping?.[itemId]) ??
           assistantItem.latestMessageId ??
@@ -2255,21 +2252,12 @@
       (s) => s.includes(".content") && s.includes(".parts") && s.includes(".text"),
       { page: "chat", use: (items) => items.raw || items.details },
     );
-    read(
+    bind(
+      "turnMessages",
       "消息分支遍历",
       messageData,
-      (exports, source) => {
-        const walk = singleRef(
-          source,
-          /function ([\w$]+)\([^)]*\)\{[^{}]*\.current_node\b/g,
-          "会话分支遍历",
-        );
-        bindFunctions(exports, {
-          branchMessages: (s) => new RegExp(`return ${RegExp.escape(walk)}\\([\\w$]+\\)`).test(s),
-          turnMessages: (s) => s.includes('"user"') && s.includes(`return ${walk}(`),
-        });
-      },
-      { page: "chat", use: (items) => items.details, provides: ["branchMessages", "turnMessages"] },
+      (s) => s.includes('"user"') && s.includes(".author.role"),
+      { page: "chat", use: (items) => items.details },
     );
     const readsSearchQueries = (s) => s.includes(".search_model_queries");
     bind("searchQueries", "消息搜索词", readsSearchQueries, readsSearchQueries, {
@@ -2732,7 +2720,7 @@
 
     const useMessageMetadata = (conversationId, targetId, messageIds, assistant) => {
       const enabled = messageInfo.use();
-      const mapping = native.useValue(enabled ? native.mapping : null, conversationId);
+      const mapping = native.useValue(enabled ? native.messages : null, conversationId)?.mapping;
       if (!enabled || !mapping) return [];
       const resolvedId =
         targetId ??
