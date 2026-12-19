@@ -207,7 +207,7 @@
   const singleRef = (source, pattern, label) =>
     single([...new Set(Array.from(source.matchAll(pattern), (m) => m[1]))], label);
 
-  const directCalls = (source) => source.replace(/\(0,([\w$]+\.[\w$]+)\)(?=\()/g, "$1");
+  const directCalls = (source) => source.replace(/\(0,([\w$.]+)\)(?=\()/g, "$1");
 
   const readExports = (exportsObject) => {
     const pairs = [];
@@ -268,12 +268,15 @@
     ];
 
   const imported = (source, reference, label) => {
-    const [ns, key] = reference.split(".");
+    const [ns, ...path] = reference.split(".");
     const pattern = new RegExp(
-      `(?<![\\w$.])${RegExp.escape(ns)}=(?:\\((?:[\\w$]+\\("[^"]+"\\),)+)?[\\w$]+\\("([^"]+)"\\)`,
+      `(?<![\\w$.])${RegExp.escape(ns)}=` +
+        /(?:\((?:[\w$]+(?:\.zO)?\("[^"]+"(?:,\d+)?\),)+)?[\w$]+(\.zO)?\("([^"]+)"/.source,
       "g",
     );
-    return [singleRef(source, pattern, label), key];
+    const [, deferred, id] = single([...source.matchAll(pattern)], label);
+    if (deferred) path.shift();
+    return [id, ...path];
   };
 
   const bindModuleRef = (name, [moduleId, exportKey]) => {
@@ -573,7 +576,7 @@
     (_, source) => {
       const status = singleRef(
         directCalls(source),
-        /isStreaming:[\w$.]+\([\w$]+\(([\w$]+\.[\w$]+),/g,
+        /isStreaming:[\w$.]+\([\w$]+\(([\w$.]+),/g,
         "响应状态",
       );
       bindModuleRef("status", imported(source, status, "响应状态导入"));
@@ -769,6 +772,7 @@
               imports.set(id, list);
               list.push({ key, descriptor, entry });
             }
+            if (!entry.onExports) entry.applied = true;
           } catch (error) {
             failed(entry, error);
           }
@@ -785,45 +789,55 @@
           });
           return promise;
         };
+        const localExports = (id, ns) => {
+          if (views.has(id)) return views.get(id);
+          const rules = record.componentHooks && isElementFactoryHost(ns);
+          const component = loader && ns?.[loader.lazy];
+          if (!rules && !component && !imports.has(id)) return ns;
+          const view = Object.create(ns);
+          if (component) defineValue(view, loader.lazy, observeLoader(loader, component));
+          if (rules) {
+            for (const key of ["jsx", "jsxs", "createElement"]) {
+              const raw = ns[key];
+              if (typeof raw === "function")
+                defineValue(view, key, (type, ...rest) =>
+                  raw(resolveRecordComponent(record, type), ...rest),
+                );
+            }
+          }
+          for (const { key, descriptor, entry } of imports.get(id) ?? []) {
+            try {
+              const keys =
+                typeof key === "function"
+                  ? findExport(ns, entry.label, matchFunction(key))[0]
+                  : [key];
+              for (const name of keys) {
+                if (!Object.hasOwn(ns, name)) throw new Error(`原生导出未找到：${name}`);
+                Object.defineProperty(view, name, descriptor(ns[name]));
+              }
+              entry.pendingImports--;
+              schedule();
+            } catch (error) {
+              failed(entry, error);
+            }
+          }
+          views.set(id, view);
+          return view;
+        };
+        const defer = (id, ...args) => {
+          const deferred = require.zO(id, ...args);
+          if (!imports.has(id) && !loader) return deferred;
+          // Rspack 首次读取 .a 时才执行工厂，原生对象自行缓存导出。
+          return defineGetter(Object.create(deferred), "a", () => localExports(id, deferred.a));
+        };
         return new Proxy(configurableRequire, {
-          get: (target, key, receiver) =>
-            loader && key === "e" ? loadChunk : Reflect.get(target, key, receiver),
+          get(target, key, receiver) {
+            if (key === "zO") return defer;
+            if (loader && key === "e") return loadChunk;
+            return Reflect.get(target, key, receiver);
+          },
           apply(target, receiver, args) {
-            const ns = Reflect.apply(target, receiver, args);
-            const id = args[0];
-            if (views.has(id)) return views.get(id);
-            const rules = record.componentHooks && isElementFactoryHost(ns);
-            const component = loader && ns?.[loader.lazy];
-            if (!rules && !component && !imports.has(id)) return ns;
-            const view = Object.create(ns);
-            if (component) defineValue(view, loader.lazy, observeLoader(loader, component));
-            if (rules) {
-              for (const key of ["jsx", "jsxs", "createElement"]) {
-                const raw = ns[key];
-                if (typeof raw === "function")
-                  defineValue(view, key, (type, ...rest) =>
-                    raw(resolveRecordComponent(record, type), ...rest),
-                  );
-              }
-            }
-            for (const { key, descriptor, entry } of imports.get(id) ?? []) {
-              try {
-                const keys =
-                  typeof key === "function"
-                    ? findExport(ns, entry.label, matchFunction(key))[0]
-                    : [key];
-                for (const name of keys) {
-                  if (!Object.hasOwn(ns, name)) throw new Error(`原生导出未找到：${name}`);
-                  Object.defineProperty(view, name, descriptor(ns[name]));
-                }
-                if (!--entry.pendingImports && !entry.onExports) entry.applied = true;
-                schedule();
-              } catch (error) {
-                failed(entry, error);
-              }
-            }
-            views.set(id, view);
-            return view;
+            return localExports(args[0], Reflect.apply(target, receiver, args));
           },
         });
       };
@@ -1350,7 +1364,7 @@
           /([\w$]+)=[\w$.]+\("modelSettings"[,)]/g,
           "任务模型设置",
         );
-        const host = singleRef(source, /hostId:[\w$]+\(([\w$]+\.[\w$]+),/g, "任务宿主状态");
+        const host = singleRef(source, /hostId:[\w$]+\(([\w$.]+),/g, "任务宿主状态");
         const hostRef = imported(source, host, "任务宿主导入");
         native.threadSettings = findExportBySymbol(
           exportsObject,
@@ -1455,7 +1469,7 @@
         // 页面和响应式查询共用历史加载函数，后者直接调用模块内的查询工厂。
         const load = singleRef(
           directCalls(source),
-          /([\w$]+\.[\w$]+)\([^(){};]*\{[^{}]*\binitialResponse:/g,
+          /([\w$.]+)\([^(){};]*\{[^{}]*\binitialResponse:/g,
           "会话历史加载",
         );
         return [[load, (fn) => ({ value: (...args) => fn(...args).then(applyOrigin) })]];
@@ -1965,7 +1979,7 @@
 
     const toolbarButton = [
       "toolbarButton",
-      /\(([\w$]+\.[\w$]+),\{(?=[^{}]*?\bsize:"toolbar")[^{}]*?\bcolor:"toolbar"/g,
+      /\(([\w$.]+),\{(?=[^{}]*?\bsize:"toolbar")[^{}]*?\bcolor:"toolbar"/g,
     ];
     const bindButtons =
       (...buttons) =>
@@ -2124,7 +2138,7 @@
         use: usesCopy,
         onExports: bindButtons(toolbarButton, [
           "dotControl",
-          /\(([\w$]+\.[\w$]+),\{[^{}]*?"data-thread-summary-panel-toggle":/g,
+          /\(([\w$.]+),\{[^{}]*?"data-thread-summary-panel-toggle":/g,
         ]),
       },
     );
@@ -2155,19 +2169,13 @@
           const [moduleId, key] = imported(source, singleRef(calls, pattern, label), label);
           return runtimeRequire(moduleId)[key];
         };
-        const parse = get(
-          /([\w$]+\.[\w$]+)\([\w$]+\.content,\{[^{}]*mdastExtensions:/g,
-          "Markdown 解析",
-        );
-        const syntax = get(/\bextensions:\[([\w$]+\.[\w$]+)\(\)/g, "指令语法");
-        const mdast = get(/\bmdastExtensions:\[([\w$]+\.[\w$]+)\(\)/g, "指令节点");
+        const parse = get(/([\w$.]+)\([\w$]+\.content,\{[^{}]*mdastExtensions:/g, "Markdown 解析");
+        const syntax = get(/\bextensions:\[([\w$.]+)\(\)/g, "指令语法");
+        const mdast = get(/\bmdastExtensions:\[([\w$.]+)\(\)/g, "指令节点");
         Object.assign(native, {
-          referenceTokens: get(
-            /([\w$]+\.[\w$]+)\([\w$]+,[\w$]+\.content,[\w$]+,[\w$]+\)/g,
-            "引用节点",
-          ),
+          referenceTokens: get(/([\w$.]+)\([\w$]+,[\w$]+\.content,[\w$]+,[\w$]+\)/g, "引用节点"),
           resolveReference: get(
-            /([\w$]+\.[\w$]+)\([\w$]+\.attributes,[\w$]+\.contentReferences\)/g,
+            /([\w$.]+)\([\w$]+\.attributes,[\w$]+\.contentReferences\)/g,
             "引用解析",
           ),
           parseMarkdown: (content) =>
@@ -2218,7 +2226,7 @@
         const [, link] = findExport(exports, "Markdown 链接序列化", matchFunction(serializesLink));
         const serializer = singleRef(
           directCalls(link.toString()),
-          /([\w$]+\.[\w$]+)\(\{[^{}]*\btype:"link"/g,
+          /([\w$.]+)\(\{[^{}]*\btype:"link"/g,
           "Markdown 序列化函数",
         );
         bindModuleRef("markdown", imported(source, serializer, "Markdown 序列化模块"));
@@ -3015,9 +3023,9 @@
     const branchHrefCtx = createLazyContext();
 
     const valueOf = (source, ref) => {
-      const [id, key] = imported(source, ref, "侧栏导航导入");
+      const [id, key, ...path] = imported(source, ref, "侧栏导航导入");
       let value = runtimeRequire(id)[key];
-      for (const part of ref.split(".").slice(2)) value = value?.[part];
+      for (const part of path) value = value?.[part];
       return value;
     };
 
@@ -3045,7 +3053,7 @@
           [...find("sites").matchAll(/\.get\(([\w$.]+)\)\)*\?([\w$.]+):"(\/[^"]+)"/g)],
           "站点浏览器地址",
         );
-        const automations = singleRef(find("automations"), /([\w$]+\.[\w$]+)\(\)/g, "自动化地址");
+        const automations = singleRef(find("automations"), /([\w$.]+)\(\)/g, "自动化地址");
         const formatLibrary = valueOf(source, format);
         const libraryLocation = valueOf(source, location);
         const spaceEnabled = valueOf(source, flag);
