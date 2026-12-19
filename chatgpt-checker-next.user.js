@@ -1879,6 +1879,7 @@
       );
 
     function CopyButton({ onCopy, message = false, disabled, renderButton, variant = "compact" }) {
+      if (!native.copyButton) return null;
       const label = message ? "复制消息" : "复制全文";
       return guard(
         el(native.copyButton, {
@@ -1902,7 +1903,7 @@
 
     function CopyHeader(props) {
       const Actions = native.shell?.HeaderToolbar?.Actions;
-      return copyButton.use() && native.shell?.HeaderAction && Actions
+      return copyButton.use() && native.shell?.HeaderAction && Actions && native.toolbarButton
         ? guard(
             el(
               native.shell.HeaderAction,
@@ -1974,18 +1975,6 @@
       { page: "chat", use: usesCopy },
     );
 
-    const toolbarButton = [
-      "toolbarButton",
-      /\(([\w$.]+),\{(?=[^{}]*?\bsize:"toolbar")[^{}]*?\bcolor:"toolbar"/g,
-    ];
-    const bindButtons =
-      (...buttons) =>
-      (_, source) => {
-        for (const [name, match] of buttons) {
-          const ref = singleRef(source, match, name);
-          bindModuleRef(name, imported(source, ref, name));
-        }
-      };
     const isConversationPageView = (s) =>
       /\{[^{}]*\bisInlinePreview:[^{}]*\}=[\w$]+/.test(s) && s.includes("serverConversationId:");
     wrapComponent(
@@ -2000,7 +1989,7 @@
               : null,
           ),
       ],
-      { page: "chat", use: usesCopy, onExports: bindButtons(toolbarButton) },
+      { page: "chat", use: usesCopy },
     );
 
     bind(
@@ -2012,7 +2001,20 @@
     );
     const isCopyButton = (s) =>
       s.includes('"CopyButton.copyTooltip"') && s.includes("renderButton:");
-    bind("copyButton", "原生复制按钮", isCopyButton, isCopyButton, { use: usesCopy });
+    read(
+      "原生复制按钮",
+      isCopyButton,
+      (exports, source) => {
+        native.copyButton = findExport(exports, "原生复制按钮", matchFunction(isCopyButton))[1];
+        const button = singleRef(
+          native.copyButton.toString(),
+          /\(([\w$.]+),\{\.\.\.[\w$]+\[[\w$]+\]/g,
+          "复制按钮样式",
+        );
+        bindModuleRef("toolbarButton", imported(source, button, "复制按钮导入"));
+      },
+      { use: usesCopy, provides: ["copyButton", "toolbarButton"] },
+    );
     const clipboard = (s) => s.includes('"copy-to-clipboard-error"') && s.includes("ClipboardItem");
     const writesClipboard = (s) =>
       s.includes("clipboard.write(") && s.includes("clipboard.writeText(");
@@ -2106,7 +2108,7 @@
           if (!controller) return result;
           const copy = (renderButton) => guard(el(DotCopy, { controller, renderButton }));
           const island = fillDotSlot(result, (node) =>
-            "shareAction" in node.props && "leadingActions" in node.props
+            "shareAction" in node.props && "leadingActions" in node.props && native.dotControl
               ? native.cloneElement(node, {
                   leadingActions: el(
                     native.Fragment,
@@ -2117,7 +2119,7 @@
                 })
               : node,
           );
-          if (island !== result) return island;
+          if (island !== result || !native.toolbarButton) return island;
           return fillDotSlot(result, (node) => {
             if (node.props.actionId !== "orbit-messaging-actions") return node;
             const group = node.props.children;
@@ -2133,10 +2135,14 @@
         page: "dot",
         after: dotRoom,
         use: usesCopy,
-        onExports: bindButtons(toolbarButton, [
-          "dotControl",
-          /\(([\w$.]+),\{[^{}]*?"data-thread-summary-panel-toggle":/g,
-        ]),
+        onExports(_, source) {
+          const ref = singleRef(
+            source,
+            /\(([\w$.]+),\{[^{}]*?"data-thread-summary-panel-toggle":/g,
+            "Dot 顶栏按钮",
+          );
+          bindModuleRef("dotControl", imported(source, ref, "Dot 顶栏按钮"));
+        },
       },
     );
     const renderDotControl = (props) => el(native.dotControl, { uniform: true, ...props });
@@ -2206,13 +2212,11 @@
       },
     );
 
-    bind(
-      "fallbackMarkdown",
-      "富文本消息模块",
-      (s) => s.includes("fallbackMarkdownVersion:"),
-      (s) => s.includes(".model_dil_v2.fallbackMarkdown"),
-      { page: "chat", use: usesFormattedCopy },
-    );
+    const readsFallback = (s) => s.includes(".model_dil_v2.fallbackMarkdown");
+    bind("fallbackMarkdown", "富文本消息模块", readsFallback, readsFallback, {
+      page: "chat",
+      use: usesFormattedCopy,
+    });
 
     const serializesLink = (s) =>
       s.includes('type:"link"') && s.includes('type:"text"') && s.includes("resourceLink:");
