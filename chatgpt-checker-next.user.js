@@ -2411,36 +2411,16 @@
       },
     });
 
-    const editorThreshold = /Math\.max\([^)]+\)>=([\w$.]+)&&[\w$]+\.emit\("pasted-text",/g;
-    const usesAttachments = (items) => pasteMode !== "text" && items.paste;
-    const settings = registerEntry({
-      label: "粘贴设置接口",
-      predicate: (s) => s.includes(".useStatsigClient") && s.includes(".client"),
-      use: usesAttachments,
-    });
-
     registerEntry({
-      label: "粘贴附件处理模块",
-      predicate: (s) =>
-        s.includes('"paste-file-support"') &&
-        s.includes(".addPastedTextHandler(") &&
-        s.includes(".view.state.doc.content.size"),
-      use: usesAttachments,
+      label: "输入长度订阅",
+      predicate: (s) => s.includes("maxTokens:") && s.includes(".view.state.doc.content.size"),
+      use: (items) => pasteMode === "auto" && items.paste,
       imports(source) {
-        const calls = directCalls(source);
         const observe = singleRef(
-          calls,
-          /([\w$]+\.[\w$]+)\([\w$]+,[\w$]+=>[\w$.]+\([\w$]+,[\w$]+\.view\.state\.doc\.content\.size\),"document"\)/g,
+          directCalls(source),
+          /([\w$.]+)\([\w$]+,[\w$]+=>[\w$.]+\([\w$]+,[\w$]+\.view\.state\.doc\.content\.size\),"document"\)/g,
           "编辑器长度订阅",
         );
-        const threshold = singleRef(source, /\.get\("paste-threshold",([\w$.]+)\)/g, "附件阈值");
-        const restore = singleRef(
-          calls,
-          /pastedText:\{[^;]*?text:([\w$.]+)\(([\w$]+)\.length\)\?\2:void 0/g,
-          "粘贴回填",
-        );
-        let minimum;
-        const clients = new WeakMap();
         return [
           [
             observe,
@@ -2456,6 +2436,31 @@
               },
             }),
           ],
+        ];
+      },
+    });
+
+    const usesAttachments = (items) => pasteMode !== "text" && items.paste;
+    const settings = registerEntry({
+      label: "粘贴设置接口",
+      predicate: (s) => s.includes(".useStatsigClient") && s.includes(".client"),
+      use: usesAttachments,
+    });
+
+    registerEntry({
+      label: "粘贴附件处理模块",
+      predicate: (s) => s.includes('"paste-file-support"') && s.includes(".addPastedTextHandler("),
+      use: usesAttachments,
+      imports(source) {
+        const threshold = singleRef(source, /\.get\("paste-threshold",([\w$.]+)\)/g, "附件阈值");
+        const restore = singleRef(
+          directCalls(source),
+          /pastedText:\{[^;]*?text:([\w$.]+)\(([\w$]+)\.length\)\?\2:void 0/g,
+          "粘贴回填",
+        );
+        let minimum;
+        const clients = new WeakMap();
+        return [
           [
             threshold,
             (value) => {
@@ -2564,7 +2569,11 @@
       {
         use: (items) => items.paste,
         imports(source) {
-          const [, ref] = single([...source.matchAll(editorThreshold)], "粘贴事件阈值");
+          const ref = singleRef(
+            source,
+            />=([\w$.]+)\)*&&[\w$]+\.emit\("pasted-text",/g,
+            "粘贴事件阈值",
+          );
           return [[ref, (value) => ({ get: () => (filtering ? 1 : value) })]];
         },
       },
