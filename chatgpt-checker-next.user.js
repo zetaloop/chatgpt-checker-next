@@ -2594,7 +2594,7 @@
       s.includes("defaultExpanded:") && s.includes(".code.length") && s.includes(".output.length");
     wrapComponent(
       "分析内容模块",
-      (s) => s.includes('"chatgpt.pythonExecution.status"') && isAnalysis(s),
+      isAnalysis,
       [
         isAnalysis,
         (fn) => (props) => {
@@ -2617,15 +2617,12 @@
       activeLabel: "自动批准工具",
       pages: ["chat"],
     });
+    const isApproval = (s) => s.includes("scopedApproveAction:") && s.includes("approveDisabled:");
     wrapComponent(
       "授权组件模块",
-      (s) =>
-        s.includes(".codex_mcp_elicitation?.kind") &&
-        s.includes("scopedApproveAction:") &&
-        s.includes("approveDisabled:") &&
-        s.includes("connectionRequired"),
+      isApproval,
       [
-        (s) => s.includes("scopedApproveAction:") && s.includes("approveDisabled:"),
+        isApproval,
         (fn) => (props) => {
           const enabled = approval.use();
           const item = native.useMemo(() => {
@@ -3329,13 +3326,13 @@
       { use: usesLinks },
     );
 
+    const isBranchMenu = (s) =>
+      s.includes('id:"chatgptConversations.messageActions.more"') && s.includes("onBranch:");
     wrapComponent(
       "分支菜单模块",
-      (s) =>
-        s.includes('id:"chatgptConversations.messageActions.more"') &&
-        s.includes('id:"chatgptConversations.messageActions.branchInNewChat"'),
+      isBranchMenu,
       [
-        (s) => s.includes('id:"chatgptConversations.messageActions.more"'),
+        isBranchMenu,
         (fn) => (props) => {
           const enabled = newTab.use();
           const id = native.useValue(native.serverId, props.conversationId);
